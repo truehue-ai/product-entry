@@ -11,6 +11,7 @@ import {
   PageShell, RangeBar, Section, Segmented, TipBox, TipRow, LegendDot, Legend, Empty,
 } from "./shared";
 import TodayActions from "./TodayActions";
+import PriceAnalysis from "./PriceAnalysis";
 
 // Meta Ads performance — only data from the Meta API (purchases and revenue are what Meta reports: pixel purchase
 // count and purchase value). Each date range is cached in S3 separately; the page never calls Meta on load,
@@ -59,6 +60,7 @@ function MetaAds() {
 
   // every range is cut from the one cached snapshot — switching tabs never calls Meta
   const view = useMemo(() => (snap && !rp.range.error ? buildView(snap, rp.range, money, actual.days) : null), [snap, rp.range, money, actual.days]);
+  const salesWeeks = useMemo(() => (snap ? buildSalesWeeks(snap) : null), [snap]);
 
   const COLUMNS = [
     { key: "name", label: level === "ad" ? "Ad" : "Campaign", text: true },
@@ -168,6 +170,12 @@ function MetaAds() {
 
           {/* Week on week */}
           <WeekOnWeek weeks={view.weeks} money={money} />
+
+          {/* Sales week on week: always the last 90 days, whatever range is picked above */}
+          {salesWeeks && <SalesWeeks data={salesWeeks} money={money} />}
+
+          {/* Price analysis: last 30 days, which price gives the best ROAS / conversion */}
+          {snap && <PriceAnalysis snap={snap} money={money} roasTarget={RULES.roasTarget} />}
 
           {/* What's working */}
           <div className="ma-grid-3">
@@ -383,6 +391,222 @@ function buildView(snap, range, money, actualDays) {
   }
 
   return { since, until, settlingFrom, summary, series, actual, table, working, notWorking, fatigue, weeks, hours, weekdays, breakdowns };
+}
+
+// ── sales week on week: rolling 7-day windows over the last 90 days, independent of the selected range ──
+// One window per day: the first starts on the first Monday in the last 90 days (Mon–Sun), the next starts a day
+// later (Tue–Mon), and so on until a window ends on the last day in the data (snap.until). Every window is a full
+// 7 days. WoW % compares each window with the 7 days just before it. Revenue and purchases are what Meta reports
+// (pixel purchase value / count).
+const SALES_DAYS = 90;
+function buildSalesWeeks(snap) {
+  const today = snap.until;
+  const first90 = addDays(today, -(SALES_DAYS - 1));
+  const start = addDays(first90, (7 - weekdayIdx(first90)) % 7); // first Monday on or after it
+  const known = (d) => d >= snap.compareSince && d <= today;
+  const byDay = {};
+  for (const r of snap.daily) addInto((byDay[r.date] ||= empty()), r);
+  const ref = Object.values(byDay).reduce((t, d) => addInto(t, d), empty()); // a field reported at all → missing days are real zeros
+  const settleStart = addDays(today, -(RULES.settlingDays - 1));
+
+  const block = (from, to) => {
+    const t = empty(); let days = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) { if (!known(d)) continue; days++; addInto(t, byDay[d] || empty()); }
+    return { ...withMetrics(zeroIfReported(t, ref)), days };
+  };
+  const perDay = (x, k) => (x.days && x[k] != null ? x[k] / x.days : null);
+
+  const weeks = [];
+  for (let from = start; addDays(from, 6) <= today; from = addDays(from, 1)) {
+    const to = addDays(from, 6);
+    const cur = block(from, to);
+    const prev = block(addDays(from, -7), addDays(from, -1));
+    weeks.push({
+      ...cur, from, to, partial: cur.days < 7, settling: to >= settleStart,
+      label: `${fmtDay(from, { weekday: "short", day: "numeric", month: "short" })} – ${fmtDay(to, { weekday: "short", day: "numeric", month: "short" })}`,
+      revenue: round(cur.revenue),
+      ch: {
+        revenue: prev.days ? pctChange(perDay(cur, "revenue"), perDay(prev, "revenue")) : null,
+        purchases: prev.days ? pctChange(perDay(cur, "purchases"), perDay(prev, "purchases")) : null,
+        spend: prev.days ? pctChange(perDay(cur, "spend"), perDay(prev, "spend")) : null,
+        roas: prev.days ? pctChange(cur.roas, prev.roas) : null,
+        cpp: prev.days ? pctChange(cur.cpp, prev.cpp) : null,
+      },
+    });
+  }
+  const total = withMetrics(zeroIfReported(block(start, today), ref));
+  return { weeks, start, until: today, total, projection: projectSales(byDay, ref, start, addDays(settleStart, -1), today) };
+}
+
+// ── projection: "if the same trajectory continues for 30 more days" ──
+// A straight-line trend (least squares) through the daily revenue / purchases from `start` to the last settled day
+// (still-settling days are left out — they're understated). Extended to the 7 days ending 30 days after the latest
+// day in the data, never below 0. The ± is how far past 7-day totals typically sat from the same line (RMS), so
+// it shows how noisy the history is — it is not a guarantee.
+const PROJECT_DAYS = 30;
+function projectSales(byDay, ref, start, fitUntil, today) {
+  const n = daysBetween(start, fitUntil);
+  if (n < 14) return null; // too little settled history for a trend
+  const projTo = addDays(today, PROJECT_DAYS), projFrom = addDays(projTo, -6);
+  const xOf = (d) => daysBetween(start, d) - 1;
+  const one = (key) => {
+    if (ref[key] == null) return null; // Meta never reported it
+    const ys = Array.from({ length: n }, (_, i) => byDay[addDays(start, i)]?.[key] || 0);
+    const mx = (n - 1) / 2, my = ys.reduce((a, b) => a + b, 0) / n;
+    let sxy = 0, sxx = 0;
+    ys.forEach((y, x) => { sxy += (x - mx) * (y - my); sxx += (x - mx) ** 2; });
+    const slope = sxx ? sxy / sxx : 0, at = (x) => my + slope * (x - mx);
+    const week = (fromX) => { let s = 0; for (let i = 0; i < 7; i++) s += Math.max(0, at(fromX + i)); return s; };
+    // typical gap between actual and trend 7-day totals, over every 7-day window in the fitted days
+    let sq = 0, cnt = 0;
+    for (let x = 0; x + 6 < n; x++) { let actual = 0; for (let i = 0; i < 7; i++) actual += ys[x + i]; sq += (actual - week(x)) ** 2; cnt++; }
+    const lastActual = ys.slice(-7).reduce((a, b) => a + b, 0);
+    return {
+      projected: week(xOf(projFrom)),
+      spread: cnt ? Math.sqrt(sq / cnt) : null,
+      lastActual,                                 // last settled 7 days, actual
+      perWeek: slope * 7,                         // trend: change in a 7-day total per week
+    };
+  };
+  return {
+    fitFrom: start, fitUntil, projFrom, projTo, lastFrom: addDays(fitUntil, -6),
+    revenue: one("revenue"), purchases: one("purchases"),
+  };
+}
+
+function SalesWeeks({ data, money }) {
+  const { weeks, start, until, total } = data;
+  const Ch = ({ v, lowerIsBetter, neutral }) => {
+    if (v == null) return <span style={{ color: "#c0b0b0" }}>—</span>;
+    const good = lowerIsBetter ? v < 0 : v > 0;
+    const color = neutral || Math.abs(v) < 0.5 ? "#7b6b6b" : good ? GOOD : BAD;
+    return <span style={{ color, fontSize: 11.5, fontWeight: 600 }}>{arrow(v)} {fmtChange(v)}</span>;
+  };
+  const cell = (main, change) => (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 1 }}><span>{main}</span>{change}</div>
+  );
+  const weekTitle = (w) => `${w.label}${w.partial ? ` · ${w.days} days` : ""}${w.settling ? " · still settling" : ""}`;
+  // one chart per measure (different scales); x = the day each 7-day window starts; shaded = windows with settling days
+  const settleFrom = weeks.find((w) => w.settling)?.from;
+  const chart = (key, color, fmt, label) => (
+    <ResponsiveContainer width="100%" height={220}>
+      <LineChart data={weeks} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
+        <XAxis dataKey="from" tickFormatter={(d) => fmtDay(d)} {...axisProps} interval="preserveStartEnd" minTickGap={18} />
+        {settleFrom && <ReferenceArea x1={settleFrom} x2={weeks[weeks.length - 1].from} fill="rgba(0,0,0,0.07)" />}
+        <YAxis {...axisProps} width={58} tickFormatter={fmt} allowDecimals={false} />
+        <Tooltip cursor={{ fill: "rgba(171,31,16,0.05)" }} content={({ active, payload }) => {
+          if (!active || !payload?.length) return null;
+          const w = payload[0].payload;
+          return (
+            <TipBox title={weekTitle(w)}>
+              <TipRow color={color} label={label} value={w[key] == null ? NA_TEXT : fmt(w[key])} />
+              <div style={{ fontSize: 12, marginTop: 2 }}>WoW <Ch v={w.ch[key]} /></div>
+            </TipBox>
+          );
+        }} />
+        <Line type="monotone" dataKey={key} stroke={color} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
+      </LineChart>
+    </ResponsiveContainer>
+  );
+
+  return (
+    <Section title="Sales week on week · last 90 days"
+      sub={`Rolling 7-day windows, one per day: the first starts on the first Monday in the last 90 days (${fmtDay(start, { weekday: "short", day: "numeric", month: "short" })}), each next one starts a day later. Always the last 90 days, whatever range is picked above. Revenue and purchases (conversions) are what Meta reports. WoW % compares each window with the 7 days just before it.`}>
+      <div style={{ fontSize: 13, color: "#374151" }}>
+        Total {fmtDay(start)} – {fmtDay(until, { day: "numeric", month: "short", year: "numeric" })}: <b>{notReported(total, "revenue") ? NA_TEXT : money(total.revenue)}</b> revenue ·{" "}
+        <b>{notReported(total, "purchases") ? NA_TEXT : fmtInt(total.purchases)}</b> purchases · {money(total.spend)} spent
+        {total.roas != null && <> · ROAS <b>{fmtRoas(total.roas)}</b></>}
+      </div>
+
+      <div className="ma-grid-2">
+        <MiniChart title="Revenue per 7 days" sub="Meta-reported purchase value, by the day each window starts. Shaded = still settling.">
+          {chart("revenue", C2, (v) => money(v), "Revenue")}
+        </MiniChart>
+        <MiniChart title="Purchases per 7 days" sub="Number of conversions, by the day each window starts. Shaded = still settling.">
+          {chart("purchases", C1, (v) => fmtInt(v), "Purchases")}
+        </MiniChart>
+      </div>
+
+      <div className="m-scroll-x" style={{ overflow: "auto", maxHeight: 520, borderRadius: 12, border: "1px solid rgba(171,31,16,0.08)", background: "rgba(255,255,255,0.6)" }}>
+        <table className="ma">
+          <thead>
+            <tr><th className="l name">7 days</th><th>Revenue</th><th>Purchases</th><th>Spend</th><th>ROAS</th><th>Cost / purchase</th></tr>
+          </thead>
+          <tbody>
+            {weeks.map((w) => (
+              <tr key={w.from}>
+                <td className="l name">
+                  <div style={{ fontWeight: 600 }}>{w.label}</div>
+                  {(w.partial || w.settling) && (
+                    <div style={{ fontSize: 11, color: w.settling ? WARN : "#9b8b88" }}>
+                      {[w.partial && `${w.days} day${w.days === 1 ? "" : "s"}`, w.settling && "still settling"].filter(Boolean).join(" · ")}
+                    </div>
+                  )}
+                </td>
+                <td>{cell(notReported(w, "revenue") ? <NA /> : money(w.revenue), <Ch v={w.ch.revenue} />)}</td>
+                <td>{cell(notReported(w, "purchases") ? <NA /> : fmtInt(w.purchases), <Ch v={w.ch.purchases} />)}</td>
+                <td>{cell(money(w.spend), <Ch v={w.ch.spend} neutral />)}</td>
+                <td>{cell(<RoasValue row={w} {...roasProps} />, <Ch v={w.ch.roas} />)}</td>
+                <td>{cell(notReported(w, "purchases") ? <NA /> : money(w.cpp), <Ch v={w.ch.cpp} lowerIsBetter />)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <SalesProjection p={data.projection} money={money} />
+    </Section>
+  );
+}
+
+function SalesProjection({ p, money }) {
+  const long = { weekday: "short", day: "numeric", month: "short" };
+  const box = { background: "rgba(255,255,255,0.55)", borderRadius: 14, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 };
+  if (!p) return <div style={box}><Empty>Not enough settled history yet to project a trend (needs at least 14 days).</Empty></div>;
+  const tile = (label, x, fmt) => {
+    if (!x) return (
+      <div style={{ ...GL.card, padding: "14px 16px", minWidth: 0 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: "#7b6b6b", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</div>
+        <div style={{ fontSize: 24, fontWeight: 800, margin: "4px 0 2px" }}><NA /></div>
+        <div style={{ fontSize: 12, color: "#9b8b88" }}>Not reported by Meta</div>
+      </div>
+    );
+    const ch = pctChange(x.projected, x.lastActual);
+    const up = x.perWeek > 0;
+    return (
+      <div style={{ ...GL.card, padding: "14px 16px", minWidth: 0 }}>
+        <div style={{ fontSize: 11, fontWeight: 700, color: "#7b6b6b", textTransform: "uppercase", letterSpacing: "0.05em" }}>{label}</div>
+        <div style={{ fontSize: 26, fontWeight: 800, color: "#1a0a09", margin: "4px 0 2px" }}>{fmt(x.projected)}</div>
+        {x.spread != null && <div style={{ fontSize: 12, color: "#7b6b6b" }}>roughly {fmt(Math.max(0, x.projected - x.spread))} – {fmt(x.projected + x.spread)}</div>}
+        <div style={{ fontSize: 12, color: "#374151", marginTop: 6 }}>
+          vs {fmt(x.lastActual)} in the last settled 7 days
+          {ch != null && <span style={{ fontWeight: 700, color: Math.abs(ch) < 0.5 ? "#7b6b6b" : ch > 0 ? GOOD : BAD }}> ({arrow(ch)} {fmtChange(ch)})</span>}
+        </div>
+        <div style={{ fontSize: 12, color: "#9b8b88", marginTop: 2 }}>
+          Trend: {up ? "+" : x.perWeek < 0 ? "−" : ""}{fmt(Math.abs(x.perWeek))} per 7 days, every week
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div style={box}>
+      <div>
+        <div style={{ fontSize: 13, fontWeight: 700, color: "#1a0a09" }}>
+          Projection · the last 7 days of the next 30 ({fmtDay(p.projFrom, long)} – {fmtDay(p.projTo, long)})
+        </div>
+        <div style={{ fontSize: 11.5, color: "#9b8b88", lineHeight: 1.45 }}>
+          If the same trajectory continues: a straight-line trend through daily Meta revenue and purchases from {fmtDay(p.fitFrom)} to {fmtDay(p.fitUntil)}
+          {" "}(still-settling days left out), extended 30 days. The range shows how far past 7-day totals usually sat from that trend. It doesn&apos;t
+          know about budget changes, new ads, sales or festivals, so treat it as a direction, not a forecast.
+        </div>
+      </div>
+      <div className="ma-grid-2">
+        {tile("Projected revenue · 7 days", p.revenue, (v) => money(v))}
+        {tile("Projected purchases · 7 days", p.purchases, (v) => fmtInt(v))}
+      </div>
+    </div>
+  );
 }
 
 // ── pieces ──

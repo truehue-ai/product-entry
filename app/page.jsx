@@ -52,6 +52,8 @@ const CATEGORIES = [
         description: 'User funnel, coin actions, premium products, steps graph.' },
       { href: '/product-analytics', label: 'Product Analytics', icon: '🧴', users: ['dhruvi', 'jagat'],
         description: 'Brand & product search demand, buy-now clicks, skintones.' },
+      { href: '/feature-analytics', label: 'Feature Analytics', icon: '🧪', users: ['dhruvi', 'jagat'],
+        description: 'Skin Ritual and Makeup Collection: daily users and what they do.' },
     ],
   },
   {
