@@ -8,7 +8,7 @@ import "server-only";
 // ETag check (retried), so two tabs saving at once don't overwrite each other.
 import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { awsCredentials, awsRegion } from "../meta-ads/aws";
-import { seedConfig } from "../../marketing/lib";
+import { seedConfig, upgradeConfig } from "../../marketing/lib";
 
 const s3 = new S3Client({ region: awsRegion, credentials: awsCredentials });
 const BUCKET = process.env.X_AWS_BUCKET_NAME;
@@ -23,8 +23,9 @@ const DEFAULTS = { config: seedConfig, items: () => ({ organic: [], ads: [] }), 
 export async function read(name) {
   try {
     const r = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: KEYS[name] }));
-    const data = JSON.parse(await r.Body.transformToString());
-    return { data: data ?? DEFAULTS[name](), etag: r.ETag };
+    const raw = JSON.parse(await r.Body.transformToString());
+    const data = raw == null ? DEFAULTS[name]() : name === "config" ? upgradeConfig(raw) : raw;
+    return { data, etag: r.ETag };
   } catch (e) {
     if (e?.name === "NoSuchKey" || e?.$metadata?.httpStatusCode === 404) return { data: DEFAULTS[name](), etag: null };
     throw e;

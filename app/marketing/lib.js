@@ -50,34 +50,64 @@ const SEED_CATEGORIES = [
     requirements: ["Hint of info", "Very casual content", "Interactive content", "\"Today's ___ of the day\""],
     concepts: ["Article Of The Day", "Lip Shade Of The Day", "Product Of The Day", "Behind The Scenes", "Reviews", "Testimony", "Quiz", "Polls", "Questions", "Makeup Bag For Celeb"],
   },
+  { id: "static", name: "Static", noRepeatWeeks: 0, series: false, requirements: [], concepts: [] },
 ];
+
+// Config versions: 2 added the Static category and a static post on Tue / Thu / Sat.
+export const CONFIG_VERSION = 2;
+const STATIC_SLOT = { categoryId: "static", format: "static" };
+const STATIC_DAYS = [1, 3, 5]; // Tue, Thu, Sat
+const STATIC_OFFSETS = { shoot: 2, edit: 1 }; // design 2 days before, finish 1 day before
 
 export function seedConfig() {
   const story = { categoryId: "stories", format: "story" };
   const slot = (categoryId, format) => [{ categoryId, format }, story];
+  const template = [
+    slot("educational", "carousel"), slot("fun", "reel"), slot("challenge", "reel"), slot("fun", "reel"),
+    slot("educational", "carousel"), slot("challenge", "reel"), slot("fun", "reel"),
+  ];
+  for (const i of STATIC_DAYS) template[i].splice(1, 0, { ...STATIC_SLOT });
   return {
-    version: 1,
+    version: CONFIG_VERSION,
     categories: SEED_CATEGORIES.map((c) => ({
       id: c.id, name: c.name, noRepeatWeeks: c.noRepeatWeeks, series: c.series,
       requirements: c.requirements.map((text) => ({ id: `${c.id}-r-${slug(text)}`, text })),
       concepts: c.concepts.map((name) => ({ id: `${c.id}-${slug(name)}`, name })),
     })),
     // Mon … Sun: the categories planned for each day (the week board shows them as posts to add)
-    template: [
-      slot("educational", "carousel"), slot("fun", "reel"), slot("challenge", "reel"), slot("fun", "reel"),
-      slot("educational", "carousel"), slot("challenge", "reel"), slot("fun", "reel"),
-    ],
+    template,
     // days before the post date; null = no such step (stories are made on the day)
     offsets: {
       fun: { shoot: 1, edit: 1 },
       challenge: { shoot: 3, edit: 2 },
       educational: { shoot: 3, edit: 2 },
       stories: { shoot: null, edit: null },
+      static: { ...STATIC_OFFSETS },
     },
     // series (categories with series: true) — the episode each series starts at
     series: {},
     ads: { categoryId: "ads", quota: { video: 2, static: 5 }, liveWeekday: 0, shootDaysBefore: 4, editDaysBefore: 3 },
   };
+}
+
+// Bring a stored config (saved by an older version) up to date. Runs on read only — nothing is written back
+// until Settings are next saved. Returns the same object when it's already current.
+export function upgradeConfig(cfg) {
+  if (!cfg || typeof cfg !== "object" || (Number(cfg.version) || 1) >= CONFIG_VERSION) return cfg;
+  const y = JSON.parse(JSON.stringify(cfg));
+  y.categories = Array.isArray(y.categories) ? y.categories : [];
+  // v2: Static category + a static post on Tue / Thu / Sat
+  let cat = y.categories.find((c) => c.id === STATIC_SLOT.categoryId || normName(c.name) === "static");
+  if (!cat) { cat = { id: STATIC_SLOT.categoryId, name: "Static", noRepeatWeeks: 0, series: false, requirements: [], concepts: [] }; y.categories.push(cat); }
+  y.offsets = { ...(y.offsets || {}) };
+  if (!y.offsets[cat.id]) y.offsets[cat.id] = { ...STATIC_OFFSETS };
+  y.template = Array.from({ length: 7 }, (_, i) => (Array.isArray(y.template?.[i]) ? [...y.template[i]] : []));
+  for (const i of STATIC_DAYS) {
+    if (y.template[i].some((s) => s.categoryId === cat.id && s.format === "static")) continue;
+    y.template[i].splice(Math.min(1, y.template[i].length), 0, { categoryId: cat.id, format: "static" });
+  }
+  y.version = CONFIG_VERSION;
+  return y;
 }
 
 // ── names ──
@@ -190,13 +220,42 @@ export function newAd(config, fields) {
 //    posts that don't match a slot come last with slot: null.
 export function daySlots(config, dayItems, date) {
   const left = [...dayItems];
-  const out = (config.template?.[weekdayIdx(date)] || []).map((slot) => {
-    const i = left.findIndex((x) => x.categoryId === slot.categoryId);
-    return { slot, item: i >= 0 ? left.splice(i, 1)[0] : null };
-  });
+  const slots = config.template?.[weekdayIdx(date)] || [];
+  const out = slots.map((slot) => ({ slot, item: null }));
+  // exact matches (category and format) first, so a static and a carousel of one category don't swap places
+  for (const exact of [true, false]) {
+    out.forEach((o) => {
+      if (o.item) return;
+      const i = left.findIndex((x) => x.categoryId === o.slot.categoryId && (!exact || x.format === o.slot.format));
+      if (i >= 0) o.item = left.splice(i, 1)[0];
+    });
+  }
   for (const item of left) out.push({ slot: null, item });
   return out;
 }
+
+// Put a day's Buffer posts into its empty slots: same format first, then a static / carousel slot for any image
+// post (story slots only take stories). Posts that fit nowhere come last. Mutates nothing; returns new rows
+// shaped { slot, item, buffer }.
+const IMAGE_FORMATS = ["static", "carousel"];
+export function fillBufferSlots(rows, posts) {
+  const out = rows.map((r) => ({ ...r, buffer: null }));
+  const left = [...posts];
+  const fits = [
+    (s, p) => s.format === p.format,
+    (s, p) => IMAGE_FORMATS.includes(s.format) && IMAGE_FORMATS.includes(p.format),
+  ];
+  for (const fit of fits) {
+    for (const r of out) {
+      if (!r.slot || r.item || r.buffer) continue;
+      const i = left.findIndex((p) => fit(r.slot, p));
+      if (i >= 0) r.buffer = left.splice(i, 1)[0];
+    }
+  }
+  for (const p of left) out.push({ slot: null, item: null, buffer: p });
+  return out;
+}
+export const bufferItemId = (postId) => `buffer-${postId}`;
 
 // When each concept was last used (by post / live date) — shown next to concepts when picking one
 export function conceptLastUsed(items, dateKey = "postDate") {
@@ -297,5 +356,5 @@ export function cleanConfig(raw) {
     quota: { video: num(a.quota?.video, 2), static: num(a.quota?.static, 5) },
     liveWeekday: Math.min(6, num(a.liveWeekday, 0)), shootDaysBefore: num(a.shootDaysBefore), editDaysBefore: num(a.editDaysBefore),
   };
-  return { version: 1, categories, template, offsets, series, ads };
+  return { version: CONFIG_VERSION, categories, template, offsets, series, ads };
 }

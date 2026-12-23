@@ -5,7 +5,7 @@ import {
   LineChart, Line, BarChart, Bar, Cell, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceArea, ReferenceLine,
 } from "recharts";
 import {
-  GL, C1, C2, C_INK, GOOD, BAD, WARN, WEEKDAYS, istToday, addDays, daysBetween, fmtDay, weekdayIdx,
+  GL, C1, C2, C_INK, GOOD, BAD, WARN, WEEKDAYS, istToday, addDays, daysBetween, fmtDay, weekdayIdx, computeRange,
   useRangeParam, useMetaSnapshot, useDhruvi, useMoney, ratio, fmtPct, fmtRoas, fmtInt, fmtNum1, round, empty, addInto, zeroIfReported,
   withMetrics, pctChange, notReported, listReports, NA, NA_TEXT, RoasValue, entityRows, sliceBreakdowns, sliceHourly, NotForCustom,
   PageShell, RangeBar, Section, Segmented, TipBox, TipRow, LegendDot, Legend, Empty,
@@ -57,6 +57,7 @@ function MetaAds() {
   const [level, setLevel] = useState("campaign");
   const [sort, setSort] = useState({ key: "spend", dir: -1 });
   const actual = useActualRevenue(allowed);
+  const folders = useFolders();
 
   // every range is cut from the one cached snapshot — switching tabs never calls Meta
   const view = useMemo(() => (snap && !rp.range.error ? buildView(snap, rp.range, money, actual.days) : null), [snap, rp.range, money, actual.days]);
@@ -98,144 +99,168 @@ function MetaAds() {
       <RangeBar rp={rp} data={data} />
       {error && <div style={{ ...GL.card, padding: 16, fontSize: 13, color: "#c0392b" }}>{error}</div>}
 
-      {/* Today's actions: independent of the selected range (last 3 complete days + November targets) */}
-      {snap && <TodayActions snap={snap} money={money} actualDays={actual.days} user={user} />}
+      {/* Today's actions: independent of the selected range (the current 15-day goal) */}
+      {snap && <TodayActions snap={snap} money={money} actualDays={actual.days} />}
 
       {view && (
         <>
-          {/* Summary */}
-          <div className="ma-grid-4">
-            <Kpi label="Spend" value={money(s.cur.spend)} cur={s.cur.spend} prev={s.prev.spend} neutral />
-            <Kpi label="Revenue · Meta" na={s.cur.revenue == null} value={money(s.cur.revenue)} cur={s.cur.revenue} prev={s.prev.revenue} />
-            <Kpi label="ROAS · Meta" na={s.cur.revenue == null} value={fmtRoas(s.cur.roas)} cur={s.cur.roas} prev={s.prev.roas}
-              extra={s.cur.roas == null ? null : (
-                <span style={{ color: s.cur.roas >= RULES.roasTarget ? GOOD : BAD, fontWeight: 700 }}>
-                  {s.cur.roas >= RULES.roasTarget ? "✓ at/above" : "✕ below"} target {RULES.roasTarget}
-                </span>
-              )}
-              bar={s.cur.roas == null ? null : <TargetBar value={s.cur.roas} target={RULES.roasTarget} />} />
-            <Kpi label="Purchases" na={s.cur.purchases == null} value={fmtInt(s.cur.purchases)} cur={s.cur.purchases} prev={s.prev.purchases} />
-            <Kpi label="Cost per purchase" na={s.cur.purchases == null} value={money(s.cur.cpp)} cur={s.cur.cpp} prev={s.prev.cpp} lowerIsBetter />
-            <Kpi label="CPC" value={money(s.cur.cpc, 2)} cur={s.cur.cpc} prev={s.prev.cpc} lowerIsBetter />
-            <Kpi label="CTR" value={fmtPct(s.cur.ctr)} cur={s.cur.ctr} prev={s.prev.ctr} />
-            <Kpi label="CPM" value={money(s.cur.cpm)} cur={s.cur.cpm} prev={s.prev.cpm} lowerIsBetter />
-          </div>
+          {/* Stacked file folders: one tab per section; the chosen folder comes to the front */}
+          <FolderStack folders={folders}>
 
-          {view.settlingFrom && (
-            <div style={{ ...GL.card, padding: "10px 16px", fontSize: 12.5, color: "#92400e", background: "rgba(254,243,199,0.7)" }}>
-              ⏳ Purchase data for {fmtDay(view.settlingFrom)} – {fmtDay(view.until)} is still settling — Meta keeps attributing purchases
-              for 1–2 days, so recent revenue and ROAS may still rise. Those days are shaded in the charts.
+          <Folder id="working" folders={folders}>
+            {/* What's working and what's not, for campaigns or ads, over the range picked above */}
+            <WhatsWorking snap={snap} money={money} picked={rp.range} />
+          </Folder>
+
+          <Folder id="summary" folders={folders}>
+            {/* Summary */}
+            <div className="ma-grid-4">
+              <Kpi label="Spend" value={money(s.cur.spend)} cur={s.cur.spend} prev={s.prev.spend} neutral />
+              <Kpi label="Revenue · Meta" na={s.cur.revenue == null} value={money(s.cur.revenue)} cur={s.cur.revenue} prev={s.prev.revenue} />
+              <Kpi label="ROAS · Meta" na={s.cur.revenue == null} value={fmtRoas(s.cur.roas)} cur={s.cur.roas} prev={s.prev.roas}
+                extra={s.cur.roas == null ? null : (
+                  <span style={{ color: s.cur.roas >= RULES.roasTarget ? GOOD : BAD, fontWeight: 700 }}>
+                    {s.cur.roas >= RULES.roasTarget ? "✓ at/above" : "✕ below"} target {RULES.roasTarget}
+                  </span>
+                )}
+                bar={s.cur.roas == null ? null : <TargetBar value={s.cur.roas} target={RULES.roasTarget} />} />
+              <Kpi label="Purchases" na={s.cur.purchases == null} value={fmtInt(s.cur.purchases)} cur={s.cur.purchases} prev={s.prev.purchases} />
+              <Kpi label="Cost per purchase" na={s.cur.purchases == null} value={money(s.cur.cpp)} cur={s.cur.cpp} prev={s.prev.cpp} lowerIsBetter />
+              <Kpi label="CPC" value={money(s.cur.cpc, 2)} cur={s.cur.cpc} prev={s.prev.cpc} lowerIsBetter />
+              <Kpi label="CTR" value={fmtPct(s.cur.ctr)} cur={s.cur.ctr} prev={s.prev.ctr} />
+              <Kpi label="CPM" value={money(s.cur.cpm)} cur={s.cur.cpm} prev={s.prev.cpm} lowerIsBetter />
             </div>
-          )}
 
-          {/* Actual revenue (Razorpay + App), entered by hand */}
-          <ActualRevenue view={view} actual={actual} money={money} />
+            {view.settlingFrom && (
+              <div style={{ ...GL.card, padding: "10px 16px", fontSize: 12.5, color: "#92400e", background: "rgba(254,243,199,0.7)" }}>
+                ⏳ Purchase data for {fmtDay(view.settlingFrom)} – {fmtDay(view.until)} is still settling — Meta keeps attributing purchases
+                for 1–2 days, so recent revenue and ROAS may still rise. Those days are shaded in the charts.
+              </div>
+            )}
+          </Folder>
 
-          {/* Daily trend */}
-          <Section title="Daily trend" sub="Spend vs revenue, and ROAS per day. Hover a day for details.">
-            <Legend>
-              <LegendDot color={C1} label="Spend" />
-              <LegendDot color={C2} label="Revenue (Meta)" />
-              {view.actual.days > 0 && <LegendDot color={C_ACT} label="Actual revenue (Razorpay + App)" />}
-              {view.settlingFrom && <LegendDot color="rgba(0,0,0,0.07)" label="Still settling" bar />}
-            </Legend>
-            <ResponsiveContainer width="100%" height={240}>
-              <LineChart data={view.series} syncId="ma-day" margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
-                <XAxis dataKey="date" tickFormatter={(d) => fmtDay(d)} tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} minTickGap={18} />
-                <YAxis tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} width={58} tickFormatter={(v) => money(v)} />
-                {view.settlingFrom && <ReferenceArea x1={view.settlingFrom} x2={view.until} fill="rgba(0,0,0,0.07)" />}
-                <Tooltip content={<DayTooltip money={money} />} cursor={{ stroke: "rgba(0,0,0,0.15)", strokeWidth: 1 }} />
-                <Line type="monotone" dataKey="spend" stroke={C1} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
-                <Line type="monotone" dataKey="revenue" stroke={C2} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
-                {view.actual.days > 0 && <Line type="monotone" dataKey="actual" stroke={C_ACT} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 2.5, fill: C_ACT }} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />}
-              </LineChart>
-            </ResponsiveContainer>
-            <div style={{ fontSize: 12, fontWeight: 700, color: "#7b6b6b", padding: "4px 4px 0" }}>
-              ROAS (Meta){view.actual.days > 0 && <span style={{ color: C_ACT }}> · true ROAS (Razorpay + App) on days you entered</span>} · dashed line = target {RULES.roasTarget}
-            </div>
-            <ResponsiveContainer width="100%" height={150}>
-              <LineChart data={view.series} syncId="ma-day" margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
-                <XAxis dataKey="date" tickFormatter={(d) => fmtDay(d)} tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} minTickGap={18} />
-                <YAxis tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} width={58} domain={[0, (max) => Math.max(RULES.roasTarget * 1.3, Math.ceil(max * 2) / 2)]} />
-                {view.settlingFrom && <ReferenceArea x1={view.settlingFrom} x2={view.until} fill="rgba(0,0,0,0.07)" />}
-                <ReferenceLine y={RULES.roasTarget} stroke={GOOD} strokeDasharray="5 4" />
-                <Tooltip content={<DayTooltip money={money} />} cursor={{ stroke: "rgba(0,0,0,0.15)", strokeWidth: 1 }} />
-                <Line type="monotone" dataKey="roas" stroke={C_INK} strokeWidth={2} connectNulls dot={view.series.length <= 31 ? { r: 2.5, fill: C_INK } : false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
-                {view.actual.days > 0 && <Line type="monotone" dataKey="trueRoas" stroke={C_ACT} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 2.5, fill: C_ACT }} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />}
-              </LineChart>
-            </ResponsiveContainer>
-          </Section>
+          <Folder id="actual" folders={folders}>
+            {/* Actual revenue (Razorpay + App), entered by hand */}
+            <ActualRevenue view={view} actual={actual} money={money} />
+          </Folder>
 
-          {/* Week on week */}
-          <WeekOnWeek weeks={view.weeks} money={money} />
+          <Folder id="daily" folders={folders}>
+            {/* Daily trend */}
+            <Section title="Daily trend" sub="Spend vs revenue, and ROAS per day. Hover a day for details.">
+              <Legend>
+                <LegendDot color={C1} label="Spend" />
+                <LegendDot color={C2} label="Revenue (Meta)" />
+                {view.actual.days > 0 && <LegendDot color={C_ACT} label="Actual revenue (Razorpay + App)" />}
+                {view.settlingFrom && <LegendDot color="rgba(0,0,0,0.07)" label="Still settling" bar />}
+              </Legend>
+              <ResponsiveContainer width="100%" height={240}>
+                <LineChart data={view.series} syncId="ma-day" margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
+                  <XAxis dataKey="date" tickFormatter={(d) => fmtDay(d)} tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} minTickGap={18} />
+                  <YAxis tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} width={58} tickFormatter={(v) => money(v)} />
+                  {view.settlingFrom && <ReferenceArea x1={view.settlingFrom} x2={view.until} fill="rgba(0,0,0,0.07)" />}
+                  <Tooltip content={<DayTooltip money={money} />} cursor={{ stroke: "rgba(0,0,0,0.15)", strokeWidth: 1 }} />
+                  <Line type="monotone" dataKey="spend" stroke={C1} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
+                  <Line type="monotone" dataKey="revenue" stroke={C2} strokeWidth={2} dot={false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
+                  {view.actual.days > 0 && <Line type="monotone" dataKey="actual" stroke={C_ACT} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 2.5, fill: C_ACT }} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />}
+                </LineChart>
+              </ResponsiveContainer>
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#7b6b6b", padding: "4px 4px 0" }}>
+                ROAS (Meta){view.actual.days > 0 && <span style={{ color: C_ACT }}> · true ROAS (Razorpay + App) on days you entered</span>} · dashed line = target {RULES.roasTarget}
+              </div>
+              <ResponsiveContainer width="100%" height={150}>
+                <LineChart data={view.series} syncId="ma-day" margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
+                  <XAxis dataKey="date" tickFormatter={(d) => fmtDay(d)} tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} minTickGap={18} />
+                  <YAxis tick={{ fontSize: 11, fill: "#7b6b6b" }} tickLine={false} axisLine={false} width={58} domain={[0, (max) => Math.max(RULES.roasTarget * 1.3, Math.ceil(max * 2) / 2)]} />
+                  {view.settlingFrom && <ReferenceArea x1={view.settlingFrom} x2={view.until} fill="rgba(0,0,0,0.07)" />}
+                  <ReferenceLine y={RULES.roasTarget} stroke={GOOD} strokeDasharray="5 4" />
+                  <Tooltip content={<DayTooltip money={money} />} cursor={{ stroke: "rgba(0,0,0,0.15)", strokeWidth: 1 }} />
+                  <Line type="monotone" dataKey="roas" stroke={C_INK} strokeWidth={2} connectNulls dot={view.series.length <= 31 ? { r: 2.5, fill: C_INK } : false} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />
+                  {view.actual.days > 0 && <Line type="monotone" dataKey="trueRoas" stroke={C_ACT} strokeWidth={2} strokeDasharray="6 3" dot={{ r: 2.5, fill: C_ACT }} activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }} />}
+                </LineChart>
+              </ResponsiveContainer>
+            </Section>
+          </Folder>
 
-          {/* Sales week on week: always the last 90 days, whatever range is picked above */}
-          {salesWeeks && <SalesWeeks data={salesWeeks} money={money} />}
+          <Folder id="wow" folders={folders}>
+            {/* Week on week */}
+            <WeekOnWeek weeks={view.weeks} money={money} />
+          </Folder>
 
-          {/* Price analysis: last 30 days, which price gives the best ROAS / conversion */}
-          {snap && <PriceAnalysis snap={snap} money={money} roasTarget={RULES.roasTarget} />}
+          <Folder id="pnl" folders={folders}>
+            {/* Per day P&L: actual revenue after GST / app-store cuts − Meta spend − fixed costs, every day with data */}
+            {snap && <DailyPnl snap={snap} actualDays={actual.days} money={money} />}
+          </Folder>
 
-          {/* What's working */}
-          <div className="ma-grid-3">
-            <Verdict title="✓ What's working" color={GOOD} bg="rgba(22,163,74,0.08)" items={view.working}
-              rule={`ROAS ≥ ${RULES.working.minRoas}, or cost per purchase below average with ${money(RULES.working.cheapCppMinSpend)}+ spent`} />
-            <Verdict title="✕ What's not" color={BAD} bg="rgba(220,38,38,0.07)" items={view.notWorking}
-              rule={`Over ${money(RULES.notWorking.zeroPurchaseSpend)} spent with 0 purchases, or ROAS below ${RULES.notWorking.maxRoas}`} />
-            <Verdict title="⚠ Fatigue warning" color={WARN} bg="rgba(217,119,6,0.09)" items={view.fatigue}
-              rule={`Frequency above ${RULES.fatigue.minFrequency} and CTR down ${RULES.fatigue.minCtrDropPct}%+ vs the previous period`} />
-          </div>
+          <Folder id="sales" folders={folders}>
+            {/* Sales week on week: always the last 90 days, whatever range is picked above */}
+            {salesWeeks && <SalesWeeks data={salesWeeks} money={money} />}
+          </Folder>
 
-          {/* Campaign / ad table */}
-          <Section title={level === "ad" ? "Ads" : "Campaigns"} sub={`${rows.length} with delivery in this range. Tap a column to sort.`}
-            right={<Segmented value={level} onChange={setLevel} options={[["campaign", "Campaigns"], ["ad", "Ads"]]} />}>
-            <div className="m-scroll-x" style={{ overflow: "auto", maxHeight: 560, borderRadius: 12, border: "1px solid rgba(171,31,16,0.08)", background: "rgba(255,255,255,0.6)" }}>
-              <table className="ma">
-                <thead>
-                  <tr>
-                    {COLUMNS.map((c) => (
-                      <th key={c.key} className={`sortable ${c.text ? "l name" : ""}`}
-                        onClick={() => setSort((p) => ({ key: c.key, dir: p.key === c.key ? -p.dir : c.text ? 1 : -1 }))}>
-                        {c.label}{sort.key === c.key ? (sort.dir < 0 ? " ↓" : " ↑") : ""}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.id}>
-                      <td className="l name">
-                        <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{r.name}</div>
-                        {level === "ad" && <div style={{ fontSize: 11, color: "#9b8b88", overflowWrap: "anywhere" }}>{r.campaign_name} · {r.adset_name}</div>}
-                      </td>
-                      {COLUMNS.slice(1).map((c) => (
-                        <td key={c.key}>
-                          {c.key === "roas" ? <RoasValue row={r} target={RULES.roasTarget} lowRoas={RULES.notWorking.maxRoas} lowDataSpend={RULES.lowDataSpend} />
-                            : notReported(r, c.key) ? <NA /> : c.fmt(r[c.key])}
-                        </td>
+          <Folder id="price" folders={folders}>
+            {/* Price analysis: last 30 days, which price gives the best ROAS / conversion */}
+            {snap && <PriceAnalysis snap={snap} money={money} roasTarget={RULES.roasTarget} />}
+          </Folder>
+
+          <Folder id="table" folders={folders}>
+            {/* Campaign / ad table */}
+            <Section title={level === "ad" ? "Ads" : "Campaigns"} sub={`${rows.length} with delivery in this range. Tap a column to sort.`}
+              right={<Segmented value={level} onChange={setLevel} options={[["campaign", "Campaigns"], ["ad", "Ads"]]} />}>
+              <div className="m-scroll-x" style={{ overflow: "auto", maxHeight: 560, borderRadius: 12, border: "1px solid rgba(171,31,16,0.08)", background: "rgba(255,255,255,0.6)" }}>
+                <table className="ma">
+                  <thead>
+                    <tr>
+                      {COLUMNS.map((c) => (
+                        <th key={c.key} className={`sortable ${c.text ? "l name" : ""}`}
+                          onClick={() => setSort((p) => ({ key: c.key, dir: p.key === c.key ? -p.dir : c.text ? 1 : -1 }))}>
+                          {c.label}{sort.key === c.key ? (sort.dir < 0 ? " ↓" : " ↑") : ""}
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                  {!rows.length && <tr><td className="l" colSpan={COLUMNS.length} style={{ color: "#9b8b88", padding: 16 }}>Nothing delivered in this range.</td></tr>}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={r.id}>
+                        <td className="l name">
+                          <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{r.name}</div>
+                          {level === "ad" && <div style={{ fontSize: 11, color: "#9b8b88", overflowWrap: "anywhere" }}>{r.campaign_name} · {r.adset_name}</div>}
+                        </td>
+                        {COLUMNS.slice(1).map((c) => (
+                          <td key={c.key}>
+                            {c.key === "roas" ? <RoasValue row={r} target={RULES.roasTarget} lowRoas={RULES.notWorking.maxRoas} lowDataSpend={RULES.lowDataSpend} />
+                              : notReported(r, c.key) ? <NA /> : c.fmt(r[c.key])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    {!rows.length && <tr><td className="l" colSpan={COLUMNS.length} style={{ color: "#9b8b88", padding: 16 }}>Nothing delivered in this range.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          </Folder>
+
+          <Folder id="tod" folders={folders}>
+            {/* Time of day */}
+            <TimeOfDay hours={view.hours} money={money} tz={tz} />
+          </Folder>
+
+          <Folder id="dow" folders={folders}>
+            {/* Day of week */}
+            <DayOfWeek weekdays={view.weekdays} money={money} />
+          </Folder>
+
+          <Folder id="breakdowns" folders={folders}>
+            {/* Breakdowns */}
+            <div className="ma-grid-2">
+              <Breakdown title="Age" list={view.breakdowns.age} money={money} />
+              <Breakdown title="Region" list={view.breakdowns.region} money={money} limit={12} clicksOnly />
+              <Breakdown title="Placement" list={view.breakdowns.placement} money={money} limit={12} />
+              <Breakdown title="Device" list={view.breakdowns.device} money={money} />
             </div>
-          </Section>
-
-          {/* Time of day */}
-          <TimeOfDay hours={view.hours} money={money} tz={tz} />
-
-          {/* Day of week */}
-          <DayOfWeek weekdays={view.weekdays} money={money} />
-
-          {/* Breakdowns */}
-          <div className="ma-grid-2">
-            <Breakdown title="Age" list={view.breakdowns.age} money={money} />
-            <Breakdown title="Region" list={view.breakdowns.region} money={money} limit={12} clicksOnly />
-            <Breakdown title="Placement" list={view.breakdowns.placement} money={money} limit={12} />
-            <Breakdown title="Device" list={view.breakdowns.device} money={money} />
-          </div>
+          </Folder>
+          </FolderStack>
         </>
       )}
     </PageShell>
@@ -243,6 +268,92 @@ function MetaAds() {
 }
 
 const C_ACT = "#7c3aed"; // actual revenue (Razorpay + App) and true ROAS
+
+// ── stacked file folders: vertical tabs down the left, the chosen folder open in front of the others ──
+// title + hint = the tab (name, and what's inside in a few words), name = the folder's heading,
+// about = what the folder is for (shown big at the top)
+const FOLDERS = [
+  { id: "working", icon: "✅", title: "What's working", hint: "Campaigns & ads to scale or cut", name: "What's working · what's not",
+    about: "Your quick health check. Every campaign or ad is sorted into working well, not working, or getting tired, with the reason next to it, so you know what to scale, what to cut and what needs a fresh creative." },
+  { id: "summary", icon: "📊", title: "Overview", hint: "Key numbers vs the period before", name: "Overview",
+    about: "The headline numbers for the dates you picked: spend, Meta revenue, ROAS, purchases, cost per purchase, CPC, CTR and CPM, each compared with the period just before." },
+  { id: "actual", icon: "💰", title: "Real revenue", hint: "Enter Razorpay + App sales", name: "Real revenue (Razorpay + App)",
+    about: "Enter what really came in each day from Razorpay and the app. Meta misses some sales, so this shows your true ROAS and how much revenue Meta didn't attribute to any ad." },
+  { id: "daily", icon: "📈", title: "Daily spend & revenue", hint: "Day-by-day chart", name: "Daily spend & revenue",
+    about: "Spend against revenue, and ROAS, day by day. Use it to spot good and bad days and see whether things are moving in the right direction." },
+  { id: "wow", icon: "🗓️", title: "Weekly comparison", hint: "Each week vs the week before", name: "Weekly comparison",
+    about: "Each Monday to Sunday week side by side, with how much spend, revenue, ROAS, purchases, CPC and CTR changed from the week before." },
+  { id: "pnl", icon: "🧾", title: "Daily profit & loss", hint: "Did each day make money?", name: "Daily profit & loss",
+    about: "Whether each day actually made or lost money: actual revenue after GST and app-store cuts, minus Meta spend and your fixed costs (AWS and salaries), with a running total." },
+  { id: "sales", icon: "📆", title: "90-day sales trend", hint: "Where sales are heading", name: "90-day sales trend",
+    about: "Rolling 7-day sales and purchases over the last 90 days, whatever dates you picked, with where they're heading if the same trend carries on for another month." },
+  { id: "price", icon: "🏷️", title: "Best price", hint: "Which price sells best", name: "Best price",
+    about: "Which price shown to people brings the best ROAS and conversion, over the last 30 days, so you can choose the price to push." },
+  { id: "table", icon: "📋", title: "All campaigns & ads", hint: "Every number, sortable", name: "All campaigns & ads",
+    about: "Every campaign or ad that ran in the dates you picked, with all its numbers in one table. Tap any column to sort by it." },
+  { id: "tod", icon: "🕐", title: "Best time of day", hint: "Hours that sell cheapest", name: "Best time of day",
+    about: "Spend, purchases and cost per purchase by hour of the day, with the cheapest hours highlighted, to help decide when ads should run." },
+  { id: "dow", icon: "📅", title: "Best day of week", hint: "Weekdays compared", name: "Best day of week",
+    about: "How each weekday performs on spend, revenue and ROAS, so you can see which days are worth pushing harder." },
+  { id: "breakdowns", icon: "🧩", title: "Audience breakdown", hint: "Age, region, placement, device", name: "Audience breakdown",
+    about: "Who and where your results come from: age, region, placement and device." },
+];
+const FOLDERS_KEY = "ma-active-folder";
+
+// The folder in front, remembered in this browser
+function useFolders() {
+  const [active, setActive] = useState(FOLDERS[0].id);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(FOLDERS_KEY);
+      if (saved && FOLDERS.some((f) => f.id === saved)) setActive(saved);
+    } catch { /* ignore */ }
+  }, []);
+  const pick = (id) => { setActive(id); try { localStorage.setItem(FOLDERS_KEY, id); } catch { /* ignore */ } };
+  return { active, pick };
+}
+
+// Vertical tabs down the left (separate, never over the folder), the open folder big on the right, and two
+// more folders' edges peeking out behind it.
+function FolderStack({ folders, children }) {
+  const { active, pick } = folders;
+  const f = FOLDERS.find((x) => x.id === active) || FOLDERS[0];
+  return (
+    <div className="ma-fstack">
+      <div className="ma-ftabs" role="tablist" aria-orientation="vertical">
+        {FOLDERS.map((x) => {
+          const on = x.id === f.id;
+          return (
+            <button key={x.id} role="tab" aria-selected={on} onClick={() => pick(x.id)}
+              className={`ma-ftab${on ? " on" : ""}`}>
+              <span className="ma-ftab-icon">{x.icon}</span>
+              <span className="ma-ftab-text">
+                <span className="ma-ftab-title">{x.title}</span>
+                <span className="ma-ftab-hint">{x.hint}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="ma-fsheets">
+        <div className="ma-fsheet back2" />
+        <div className="ma-fsheet back1" />
+        <div className="ma-fbody" role="tabpanel">
+          <div className="ma-fhead">
+            <div className="ma-ftitle">{f.icon} {f.name}</div>
+            <div className="ma-fabout">{f.about}</div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// One folder's contents (the section exactly as it was); only the folder in front renders
+function Folder({ id, folders, children }) {
+  return folders.active === id ? children : null;
+}
 
 const roasProps = { target: RULES.roasTarget, lowRoas: RULES.notWorking.maxRoas, lowDataSpend: RULES.lowDataSpend };
 
@@ -310,24 +421,6 @@ function buildView(snap, range, money, actualDays) {
     });
   }
 
-  // what's working / what's not (ads)
-  const avgCpp = summary.cur.cpp;
-  const working = [], notWorking = [], fatigue = [];
-  const nw = RULES.notWorking, w = RULES.working, f = RULES.fatigue;
-  for (const a of table.ad) {
-    const p = `${a.purchases} purchase${a.purchases === 1 ? "" : "s"}`;
-    if (a.spend > nw.zeroPurchaseSpend && a.purchases === 0) notWorking.push({ ...a, reason: `${money(a.spend)} spent, 0 purchases` });
-    else if (a.spend >= nw.minSpendForRoas && a.roas != null && a.roas < nw.maxRoas) notWorking.push({ ...a, reason: `ROAS ${fmtRoas(a.roas)} on ${money(a.spend)} spent (${p})` });
-    else if (a.roas != null && a.roas >= w.minRoas && a.purchases > 0 && a.spend >= RULES.lowDataSpend) working.push({ ...a, reason: `ROAS ${fmtRoas(a.roas)} on ${money(a.spend)} spent · ${p}` });
-    else if (a.cpp != null && avgCpp != null && a.cpp < avgCpp && a.spend >= w.cheapCppMinSpend) working.push({ ...a, reason: `${money(a.cpp)} per purchase vs ${money(avgCpp)} average · ${money(a.spend)} spent` });
-    if (a.frequency > f.minFrequency && a.ctrChangePct != null && a.ctrChangePct <= -f.minCtrDropPct) {
-      fatigue.push({ ...a, reason: `Frequency ${a.frequency.toFixed(1)}, CTR ${fmtPct(a.ctr)} (was ${fmtPct(a.ctrBefore)})` });
-    }
-  }
-  working.sort((a, b) => b.spend - a.spend);
-  notWorking.sort((a, b) => b.spend - a.spend);
-  fatigue.sort((a, b) => b.frequency - a.frequency);
-
   // week on week: Mon–Sun weeks clipped to the range; WoW compares daily averages so partial weeks compare fairly
   const known = (d) => d >= snap.compareSince && d <= until; // days we have data for
   const weekStats = (start, clipFrom) => {
@@ -390,7 +483,7 @@ function buildView(snap, range, money, actualDays) {
     breakdowns[name] = list.map(withMetrics).filter((x) => x.spend > 0).sort((a, b) => b.spend - a.spend);
   }
 
-  return { since, until, settlingFrom, summary, series, actual, table, working, notWorking, fatigue, weeks, hours, weekdays, breakdowns };
+  return { since, until, settlingFrom, summary, series, actual, table, weeks, hours, weekdays, breakdowns };
 }
 
 // ── sales week on week: rolling 7-day windows over the last 90 days, independent of the selected range ──
@@ -718,6 +811,136 @@ function WeekOnWeek({ weeks, money }) {
 
 const axisProps = { tick: { fontSize: 11, fill: "#7b6b6b" }, tickLine: false, axisLine: false };
 
+// ── per day P&L ──
+// Revenue: the hand-entered actual revenue (Razorpay + App). Cuts: Razorpay − 18% GST; App − 18% GST, then a further
+// 15% (app store) on what's left. Spend: Meta spend for the day, as reported. Fixed costs: the monthly total spread
+// evenly over the days of that month. Covers every day from the first one with actual revenue entered up to the
+// latest day with any data, so new revenue entries and Meta refreshes extend it on their own.
+const PNL = {
+  gstPct: 18,          // taken off Razorpay and App revenue
+  appStorePct: 15,     // taken off App revenue after GST
+  fixedMonthly: [      // ₹ per month
+    ["AWS", 26000], ["Dhruvi salary", 50000], ["Riddhi salary", 26000], ["Aastha salary", 22000],
+  ],
+};
+const PNL_FIXED_MONTH = PNL.fixedMonthly.reduce((t, [, v]) => t + v, 0);
+const daysInMonth = (d) => new Date(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 0)).getUTCDate();
+const pnlNet = (razorpay, app) => {
+  const keep = 1 - PNL.gstPct / 100;
+  return razorpay * keep + app * keep * (1 - PNL.appStorePct / 100);
+};
+
+function buildPnl(snap, actualDays) {
+  const entered = Object.keys(actualDays || {}).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  if (!entered.length) return null;
+  const spendBy = {};
+  for (const r of snap.daily) spendBy[r.date] = (spendBy[r.date] || 0) + (r.spend || 0);
+  const metaFrom = snap.compareSince || snap.since, metaTo = snap.until; // days the Meta snapshot covers
+  const first = entered[0];
+  const last = [entered[entered.length - 1], metaTo].filter(Boolean).sort().pop();
+  const rows = [];
+  const tot = { days: 0, gross: 0, razorpay: 0, app: 0, cuts: 0, net: 0, spend: 0, fixed: 0, profit: 0, profitDays: 0 };
+  let cum = 0;
+  for (let d = first; d <= last; d = addDays(d, 1)) {
+    const e = actualDays[d];
+    const hasMeta = d >= metaFrom && d <= metaTo;
+    const spend = hasMeta ? spendBy[d] || 0 : null;
+    const fixed = PNL_FIXED_MONTH / daysInMonth(d);
+    const razorpay = e ? e.razorpay || 0 : null, app = e ? e.app || 0 : null;
+    const gross = e ? razorpay + app : null;
+    const net = e ? pnlNet(razorpay, app) : null;
+    const complete = !!e && spend != null;
+    const profit = complete ? net - spend - fixed : null;
+    if (complete) {
+      cum += profit;
+      tot.days++; tot.gross += gross; tot.razorpay += razorpay; tot.app += app; tot.net += net; tot.cuts += gross - net;
+      tot.spend += spend; tot.fixed += fixed; tot.profit += profit; if (profit >= 0) tot.profitDays++;
+    }
+    rows.push({ date: d, razorpay, app, gross, net, cuts: e ? gross - net : null, spend, fixed, profit, complete,
+      cum: complete ? cum : null, missing: !e ? "revenue" : spend == null ? "meta" : null });
+  }
+  return { rows, tot, first, last, chart: rows.filter((r) => r.complete).map((r) => ({ date: r.date, profit: Math.round(r.profit), cum: Math.round(r.cum) })) };
+}
+
+function DailyPnl({ snap, actualDays, money }) {
+  const data = useMemo(() => buildPnl(snap, actualDays), [snap, actualDays]);
+  const fixedList = PNL.fixedMonthly.map(([k, v]) => `${k} ${money(v)}`).join(" + ");
+  const sub = `Revenue is the actual revenue you enter above (Razorpay + App). Cuts: Razorpay − ${PNL.gstPct}% GST; App − ${PNL.gstPct}% GST, then − ${PNL.appStorePct}% of what's left. Spend is Meta spend for the day. Fixed costs: ${fixedList} = ${money(PNL_FIXED_MONTH)} a month, spread over the days of each month. Grows on its own as you enter revenue and refresh Meta.`;
+  if (!data) return <Section title="Per day P&L" sub={sub}><Empty>Enter actual revenue for a day above to start the P&L.</Empty></Section>;
+  const { rows, tot, chart } = data;
+  const pl = (v) => (v == null ? "—" : <span style={{ color: v >= 0 ? GOOD : BAD, fontWeight: 700 }}>{v >= 0 ? "" : "−"}{money(Math.abs(v))}</span>);
+  const newestFirst = [...rows].reverse();
+  const incomplete = rows.length - tot.days;
+  return (
+    <Section title="Per day P&L" sub={sub}>
+      <div className="ma-grid-4">
+        <Stat label="Profit / loss" value={pl(tot.profit)} sub={`${tot.days} day${tot.days === 1 ? "" : "s"} · ${tot.profitDays} in profit · avg ${tot.days ? money(tot.profit / tot.days) : "—"}/day`} />
+        <Stat label="Gross revenue" value={money(tot.gross)} sub={`Razorpay ${money(tot.razorpay)} · App ${money(tot.app)}`} />
+        <Stat label="Revenue after cuts" value={money(tot.net)} sub={`${money(tot.cuts)} taken off (GST + app store)`} />
+        <Stat label="Costs" value={money(tot.spend + tot.fixed)} sub={`Meta spend ${money(tot.spend)} · fixed ${money(tot.fixed)}`} />
+      </div>
+      {incomplete > 0 && (
+        <div style={{ fontSize: 12.5, color: WARN, fontWeight: 600 }}>
+          {incomplete} day{incomplete === 1 ? "" : "s"} left out of the totals: no actual revenue entered, or outside the Meta data. They fill in when you add the numbers or refresh Meta.
+        </div>
+      )}
+      {chart.length > 0 && (
+        <>
+          <Legend><LegendDot color={GOOD} label="Profit" bar /><LegendDot color={BAD} label="Loss" bar /></Legend>
+          <ResponsiveContainer width="100%" height={230}>
+            <BarChart data={chart} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke="rgba(0,0,0,0.05)" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={(d) => fmtDay(d)} {...axisProps} minTickGap={18} />
+              <YAxis {...axisProps} width={64} tickFormatter={(v) => money(v)} />
+              <ReferenceLine y={0} stroke="rgba(0,0,0,0.25)" />
+              <Tooltip cursor={{ fill: "rgba(171,31,16,0.05)" }} content={({ active, payload }) => {
+                if (!active || !payload?.length) return null;
+                const r = rows.find((x) => x.date === payload[0].payload.date);
+                return (
+                  <TipBox title={fmtDay(r.date, { weekday: "short", day: "numeric", month: "short" })}>
+                    <TipRow label="Gross revenue" value={money(r.gross)} />
+                    <TipRow label="After cuts" value={money(r.net)} />
+                    <TipRow color={C1} label="Meta spend" value={money(r.spend)} />
+                    <TipRow label="Fixed costs" value={money(r.fixed)} />
+                    <TipRow color={r.profit >= 0 ? GOOD : BAD} label="Profit / loss" value={money(r.profit)} />
+                    <TipRow label="Running total" value={money(r.cum)} />
+                  </TipBox>
+                );
+              }} />
+              <Bar dataKey="profit" radius={[3, 3, 0, 0]} maxBarSize={22}>
+                {chart.map((r) => <Cell key={r.date} fill={r.profit >= 0 ? GOOD : BAD} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </>
+      )}
+      <div className="m-scroll-x" style={{ overflow: "auto", maxHeight: 420, borderRadius: 12, border: "1px solid rgba(171,31,16,0.08)", background: "rgba(255,255,255,0.6)" }}>
+        <table className="ma">
+          <thead>
+            <tr><th className="l name">Day</th><th>Fixed costs</th><th>Meta spend</th><th>Gross revenue</th><th>After cuts</th><th>Profit / loss</th><th>Running total</th></tr>
+          </thead>
+          <tbody>
+            {newestFirst.map((r) => (
+              <tr key={r.date} style={r.complete ? undefined : { color: "#9b8b88" }}>
+                <td className="l name">
+                  <div style={{ fontWeight: 600 }}>{fmtDay(r.date, { weekday: "short", day: "numeric", month: "short" })}</div>
+                  {r.missing && <div style={{ fontSize: 11, color: WARN }}>{r.missing === "revenue" ? "actual revenue not entered" : "no Meta data for this day"}</div>}
+                </td>
+                <td>{money(r.fixed)}</td>
+                <td>{r.spend == null ? "—" : money(r.spend)}</td>
+                <td>{r.gross == null ? "—" : <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}><span>{money(r.gross)}</span><span style={{ fontSize: 11, color: "#9b8b88" }}>RP {money(r.razorpay)} · App {money(r.app)}</span></div>}</td>
+                <td>{r.net == null ? "—" : <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}><span>{money(r.net)}</span><span style={{ fontSize: 11, color: "#9b8b88" }}>− {money(r.cuts)}</span></div>}</td>
+                <td>{pl(r.profit)}</td>
+                <td>{pl(r.cum)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  );
+}
+
 function TimeOfDay({ hours, money, tz }) {
   const hasData = hours.some((h) => h.spend > 0);
   const cheap = hours.filter((h) => h.cheap).sort((a, b) => a.cpp - b.cpp);
@@ -877,7 +1100,85 @@ function MiniChart({ title, sub, children }) {
   );
 }
 
-function Verdict({ title, color, bg, items, rule }) {
+// What's working / what's not for one range, campaigns and ads, same rules. CTR change compares with the
+// previous period of the same length; frequency is Meta's, so fatigue shows only where Meta reports it.
+function buildVerdicts(snap, range, money) {
+  const isCur = (d) => d >= range.since && d <= range.until;
+  const isPrev = (d) => d >= range.prevSince && d <= range.prevUntil;
+  const cur = empty();
+  const ctrIn = { cur: { ad: {}, campaign: {} }, prev: { ad: {}, campaign: {} } };
+  for (const r of snap.daily) {
+    const p = isCur(r.date) ? "cur" : isPrev(r.date) ? "prev" : null;
+    if (!p) continue;
+    if (p === "cur") addInto(cur, r);
+    for (const [lvl, id] of [["ad", r.ad_id], ["campaign", snap.ads?.[r.ad_id]?.campaign_id]]) {
+      const x = (ctrIn[p][lvl][id] ||= { c: 0, i: 0 });
+      x.c += r.clicks; x.i += r.impressions;
+    }
+  }
+  const avgCpp = withMetrics(cur).cpp;
+  const ctrOf = (x) => (x && x.i > 0 ? (x.c / x.i) * 100 : null);
+  const nw = RULES.notWorking, w = RULES.working, f = RULES.fatigue;
+  const out = {};
+  for (const lvl of ["campaign", "ad"]) {
+    const rows = entityRows(snap, range, lvl).filter((r) => r.spend > 0 || r.impressions > 0).map((r) => {
+      const m = withMetrics(r);
+      const before = ctrOf(ctrIn.prev[lvl][r.id]);
+      const now = ctrOf(ctrIn.cur[lvl][r.id]) ?? m.ctr;
+      return { ...m, ctrBefore: before, ctrChangePct: before && now != null ? ((now - before) / before) * 100 : null };
+    });
+    const working = [], notWorking = [], fatigue = [];
+    for (const a of rows) {
+      const p = `${a.purchases} purchase${a.purchases === 1 ? "" : "s"}`;
+      if (a.spend > nw.zeroPurchaseSpend && a.purchases === 0) notWorking.push({ ...a, reason: `${money(a.spend)} spent, 0 purchases` });
+      else if (a.spend >= nw.minSpendForRoas && a.roas != null && a.roas < nw.maxRoas) notWorking.push({ ...a, reason: `ROAS ${fmtRoas(a.roas)} on ${money(a.spend)} spent (${p})` });
+      else if (a.roas != null && a.roas >= w.minRoas && a.purchases > 0 && a.spend >= RULES.lowDataSpend) working.push({ ...a, reason: `ROAS ${fmtRoas(a.roas)} on ${money(a.spend)} spent · ${p}` });
+      else if (a.cpp != null && avgCpp != null && a.cpp < avgCpp && a.spend >= w.cheapCppMinSpend) working.push({ ...a, reason: `${money(a.cpp)} per purchase vs ${money(avgCpp)} average · ${money(a.spend)} spent` });
+      if (a.frequency > f.minFrequency && a.ctrChangePct != null && a.ctrChangePct <= -f.minCtrDropPct) {
+        fatigue.push({ ...a, reason: `Frequency ${a.frequency.toFixed(1)}, CTR ${fmtPct(a.ctr)} (was ${fmtPct(a.ctrBefore)})` });
+      }
+    }
+    working.sort((a, b) => b.spend - a.spend);
+    notWorking.sort((a, b) => b.spend - a.spend);
+    fatigue.sort((a, b) => b.frequency - a.frequency);
+    out[lvl] = { working, notWorking, fatigue };
+  }
+  return out;
+}
+
+const VERDICT_WINDOWS = [["picked", "Range above"], ["3", "3 d"], ["7", "7 d"], ["14", "14 d"], ["30", "30 d"]];
+
+function WhatsWorking({ snap, money, picked }) {
+  const [level, setLevel] = useState("campaign");
+  const [win, setWin] = useState("picked"); // "picked" = the range chosen at the top of the page
+  // 3 / 7 / 14 / 30 days end on the last day in the data, like the presets at the top
+  const range = useMemo(() => (win === "picked" ? picked : computeRange(`${win}d`, null, null, snap.until)), [win, picked, snap.until]);
+  const verdicts = useMemo(() => buildVerdicts(snap, range, money), [snap, range, money]);
+  const v = verdicts[level];
+  const noun = level === "ad" ? "ads" : "campaigns";
+  const noFreq = win !== "picked" ? !snap.totals?.[`${win}d`] : !snap.totals?.[picked.preset];
+  return (
+    <Section title="What's working · what's not"
+      sub={`${level === "ad" ? "Ads" : "Campaigns"} with delivery from ${fmtDay(range.since)} to ${fmtDay(range.until)}${win === "picked" ? " (the range picked above)" : ` (last ${win} days)`}, judged by Meta's revenue and purchases.${noFreq ? " Meta doesn't report frequency for this range, so nothing shows as getting tired." : ""}`}
+      right={(
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <Segmented value={win} onChange={setWin} options={VERDICT_WINDOWS} />
+          <Segmented value={level} onChange={setLevel} options={[["campaign", "Campaigns"], ["ad", "Ads"]]} />
+        </div>
+      )}>
+      <div className="ma-grid-3">
+        <Verdict title="✓ Working well" color={GOOD} bg="rgba(22,163,74,0.08)" items={v.working} noun={noun}
+          rule={`ROAS ≥ ${RULES.working.minRoas}, or cost per purchase below average with ${money(RULES.working.cheapCppMinSpend)}+ spent`} />
+        <Verdict title="✕ Not working" color={BAD} bg="rgba(220,38,38,0.07)" items={v.notWorking} noun={noun}
+          rule={`Over ${money(RULES.notWorking.zeroPurchaseSpend)} spent with 0 purchases, or ROAS below ${RULES.notWorking.maxRoas}`} />
+        <Verdict title="⚠ Getting tired" color={WARN} bg="rgba(217,119,6,0.09)" items={v.fatigue} noun={noun}
+          rule={`Frequency above ${RULES.fatigue.minFrequency} and CTR down ${RULES.fatigue.minCtrDropPct}%+ vs the previous period`} />
+      </div>
+    </Section>
+  );
+}
+
+function Verdict({ title, color, bg, items, rule, noun = "ads" }) {
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, 6);
   return (
@@ -886,7 +1187,7 @@ function Verdict({ title, color, bg, items, rule }) {
         <div style={{ fontSize: 14, fontWeight: 800, color }}>{title} <span style={{ color: "#9b8b88", fontWeight: 600 }}>({items.length})</span></div>
         <div style={{ fontSize: 11.5, color: "#9b8b88", marginTop: 2 }}>{rule}</div>
       </div>
-      {items.length === 0 && <div style={{ fontSize: 13, color: "#9b8b88" }}>No ads here right now.</div>}
+      {items.length === 0 && <div style={{ fontSize: 13, color: "#9b8b88" }}>No {noun} here right now.</div>}
       {shown.map((a) => (
         <div key={a.id} style={{ background: bg, borderRadius: 10, padding: "8px 10px", minWidth: 0 }}>
           <div style={{ fontSize: 13, fontWeight: 600, color: "#1a0a09", overflowWrap: "anywhere" }}>{a.name}</div>

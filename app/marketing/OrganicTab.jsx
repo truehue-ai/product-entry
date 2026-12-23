@@ -3,10 +3,12 @@
 // Instagram planner: each day shows its planned categories (from the weekly plan in Settings). Tap one to add the
 // post — shoot and edit dates are worked out from the post date. Attached inspo shows on the post.
 // Drag a post to another day to move it. The side panel lists what to shoot / edit / post on a day.
+// Instagram posts scheduled (or sent) in Buffer are fetched on load and fill the matching empty slots; tap one to
+// save it as a calendar post (then the saved post shows instead).
 
-import { useMemo, useState } from "react";
-import { catById, daySlots, istToday, itemTitle, moveItem, newOrganic, overdueReasons, weekDays } from "./lib";
-import { BRAND, INK, MUTED, Panel, RED, ReelModal, ReelThumb, StatusPill, WeekNav, catColor, dayLabel, dayName } from "./ui";
+import { useEffect, useMemo, useState } from "react";
+import { bufferItemId, catById, daySlots, fillBufferSlots, istToday, itemTitle, moveItem, newOrganic, overdueReasons, weekDays } from "./lib";
+import { BRAND, GREEN, INK, MUTED, Panel, RED, ReelModal, ReelThumb, StatusPill, WeekNav, catColor, dayLabel, dayName } from "./ui";
 import DayPanel from "./DayPanel";
 import ItemEditor from "./ItemEditor";
 
@@ -19,6 +21,16 @@ export default function OrganicTab({ config, items, inspo, api, patchLocal, relo
   const [reel, setReel] = useState(null);
   const selDay = day && days.includes(day) ? day : days.includes(today) ? today : ws;
   const inspoById = useMemo(() => Object.fromEntries(inspo.map((x) => [x.id, x])), [inspo]);
+  const [buffer, setBuffer] = useState({ posts: [], error: "", loading: true });
+
+  const loadBuffer = (fresh) => {
+    setBuffer((b) => ({ ...b, loading: true }));
+    fetch(`/api/marketing/buffer${fresh ? "?fresh=1" : ""}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => setBuffer({ posts: Array.isArray(d.posts) ? d.posts : [], error: d.error || "", loading: false }))
+      .catch(() => setBuffer((b) => ({ ...b, error: "Could not load Buffer posts", loading: false })));
+  };
+  useEffect(() => { loadBuffer(false); }, []);
 
   const save = (item) => api("upsertItems", { list: "organic", items: [item] });
   const remove = (item) => api("deleteItem", { list: "organic", id: item.id });
@@ -44,14 +56,35 @@ export default function OrganicTab({ config, items, inspo, api, patchLocal, relo
     return m;
   }, [items, days]);
 
-  const slotsByDay = days.map((d) => daySlots(config, byDay[d], d));
-  const planned = slotsByDay.flat().filter((s) => s.slot && s.item).length;
+  // Buffer posts not already saved as calendar posts, by day
+  const bufferByDay = useMemo(() => {
+    const saved = new Set(items.map((i) => i.id));
+    const m = Object.fromEntries(days.map((d) => [d, []]));
+    for (const p of buffer.posts) if (m[p.date] && !saved.has(bufferItemId(p.id))) m[p.date].push(p);
+    for (const d of days) m[d].sort((a, b) => String(a.dueAt).localeCompare(String(b.dueAt)));
+    return m;
+  }, [buffer.posts, items, days]);
+
+  const slotsByDay = days.map((d) => fillBufferSlots(daySlots(config, byDay[d], d), bufferByDay[d]));
+  const planned = slotsByDay.flat().filter((s) => s.slot && (s.item || s.buffer)).length;
+
+  // Save a Buffer post as a calendar post (opens the editor, prefilled)
+  const importBuffer = (date, slot, p) => {
+    const cat = slot?.categoryId || config.categories.find((c) => c.id === "static")?.id || "";
+    const firstLine = p.text.split("\n").map((x) => x.trim()).find(Boolean) || "";
+    const item = newOrganic(config, { categoryId: cat, postDate: date, format: p.format });
+    setEditor({ item: { ...item, id: bufferItemId(p.id), idea: firstLine.slice(0, 300), status: p.status === "sent" ? "Posted" : "Scheduled" }, isNew: true });
+  };
   const total = slotsByDay.flat().filter((s) => s.slot).length;
 
   return (
     <>
       <WeekNav ws={ws} setWs={setWs}>
         <span style={{ fontSize: 15, color: MUTED }}>{planned} of {total} planned</span>
+        <button onClick={() => loadBuffer(true)} disabled={buffer.loading} title={buffer.error || "Reload posts from Buffer"}
+          style={{ border: "none", background: "transparent", cursor: "pointer", fontSize: 14, fontWeight: 600, color: buffer.error ? RED : MUTED }}>
+          {buffer.loading ? "Loading Buffer…" : buffer.error ? `⚠ Buffer: ${buffer.error}` : "↻ Buffer"}
+        </button>
       </WeekNav>
 
       <div className="mo-split">
@@ -67,9 +100,11 @@ export default function OrganicTab({ config, items, inspo, api, patchLocal, relo
                 {d === today && <div style={{ fontSize: 13, fontWeight: 700, color: BRAND, marginTop: 2 }}>Today</div>}
               </button>
               <div className="mo-cards">
-                {slotsByDay[di].map(({ slot, item }, i) => item ? (
+                {slotsByDay[di].map(({ slot, item, buffer: bp }, i) => item ? (
                   <PostCard key={item.id} config={config} item={item} today={today} inspoById={inspoById}
                     onOpen={() => setEditor({ item })} onReel={setReel} />
+                ) : bp ? (
+                  <BufferCard key={`buf-${bp.id}`} config={config} slot={slot} post={bp} onClick={() => importBuffer(d, slot, bp)} />
                 ) : (
                   <EmptySlot key={`slot-${i}`} config={config} slot={slot} onClick={() => addPost(d, slot.categoryId, slot.format)} />
                 ))}
@@ -92,6 +127,33 @@ export default function OrganicTab({ config, items, inspo, api, patchLocal, relo
       )}
       <ReelModal inspo={reel} onClose={() => setReel(null)} />
     </>
+  );
+}
+
+// A post scheduled / sent in Buffer that isn't saved on the calendar yet
+function BufferCard({ config, slot, post, onClick }) {
+  const cat = slot ? catById(config, slot.categoryId) : null;
+  const c = catColor(config, slot?.categoryId);
+  const time = post.dueAt ? new Date(post.dueAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "";
+  const firstLine = post.text.split("\n").map((x) => x.trim()).find(Boolean) || "No caption";
+  const sent = post.status === "sent";
+  return (
+    <button onClick={onClick} className="mo-card" title="Tap to save this to the calendar"
+      style={{ display: "flex", gap: 12, padding: "12px 12px 12px 16px", borderRadius: 14, background: "#fff", textAlign: "left",
+        border: "1px solid rgba(171,31,16,0.08)", boxShadow: `inset 5px 0 0 ${c.dot}` }}>
+      {post.thumbs[0] && (
+        <span style={{ position: "relative", flexShrink: 0 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={post.thumbs[0]} alt="" width={64} height={80} style={{ width: 64, height: 80, objectFit: "cover", borderRadius: 8, display: "block" }} />
+          {post.thumbs.length > 1 && <span style={{ position: "absolute", bottom: 4, right: 4, background: "rgba(0,0,0,0.65)", color: "#fff", fontSize: 12, fontWeight: 700, borderRadius: 999, padding: "1px 7px" }}>{post.thumbs.length}</span>}
+        </span>
+      )}
+      <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+        <span style={{ fontSize: 13, fontWeight: 700, color: c.dot }}>{cat ? `${cat.name} · ` : ""}{post.format}</span>
+        <span style={{ fontSize: 15, fontWeight: 700, color: INK, lineHeight: 1.3, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{firstLine}</span>
+        <span style={{ fontSize: 13, fontWeight: 700, color: sent ? GREEN : MUTED }}>{sent ? "✓ Posted" : "⏱ Scheduled"} in Buffer{time ? ` · ${time}` : ""}</span>
+      </span>
+    </button>
   );
 }
 

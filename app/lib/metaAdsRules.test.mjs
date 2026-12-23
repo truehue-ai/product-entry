@@ -3,12 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   decideScalable, decideTest, decideCboAdSet, applySpendGuard, computeTargets, campaignRole, lastThreeDays, weekday,
-  FALLBACK_REV_PER_PURCH, ROAS_TARGET, TEST_BUDGET,
+  FALLBACK_REV_PER_PURCH, TEST_BUDGET, netRevenue,
 } from "./metaAdsRules.js";
 
 // Nov 2026: Sun 15, Mon 16, Fri 20, Sat 21, Sun 22, Mon 23
 const FRI = "2026-11-20", SUN = "2026-11-22", MON = "2026-11-23", WED_LAUNCH = "2026-11-18";
-const targetCPA = FALLBACK_REV_PER_PURCH / ROAS_TARGET; // ≈ ₹175
+const targetCPA = 175; // fixed for the decision tests, so they don't move when the monthly ROAS target changes
 const ctx = (today) => ({ today, targetCPA });
 const m = (spend, purchases, revenue = purchases * 259) => ({ spend, purchases, revenue });
 const winning = (today, last3, { budget = 500, changedDaysAgo = null, ageDays = 30 } = {}) => ({
@@ -113,7 +113,7 @@ test("Recommended budgets above the daily spend allowance → SCALE suppressed",
   assert.equal(holding, true);
   assert.equal(rows[0].decision, "KEEP");
   assert.equal(rows[0].held, true);
-  assert.match(rows[0].instruction, /Holding raises: November spend allowance/);
+  assert.match(rows[0].instruction, /Holding raises: 15-day spend allowance/);
   // within the allowance, the raise stays
   assert.equal(applySpendGuard([scale, keep], 2500).rows[0].decision, "SCALE");
 });
@@ -142,41 +142,66 @@ test("Campaign roles by name", () => {
 
 test("Targets: revenue per purchase, target CPA, allowances", () => {
   const daily = [];
-  for (let d = 1; d <= 13; d++) daily.push({ date: `2026-11-${String(d).padStart(2, "0")}`, spend: 2000, purchases: 10, revenue: 2600 });
-  const t = computeTargets({ today: "2026-11-14", daily });
-  assert.equal(t.mtd.spend, 26000);
-  assert.equal(t.mtd.revenue, 33800);
-  assert.equal(t.revPerPurchase, 260);
-  assert.ok(Math.abs(t.targetCPA - 260 / 1.48) < 1e-9);
-  assert.equal(t.revenueNeeded, 46200);
-  assert.equal(t.daysLeft, 17);
-  assert.ok(Math.abs(t.spendAllowedRest - 46200 / 1.48) < 1e-6); // below the ₹39,000 left under the cap
-  assert.equal(t.status, "Behind"); // ROAS 1.30 < 1.48, and 33,800 < pace 34,667
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ≈ ${b}`);
+  // 1–15 Dec and 16–22 Dec: ₹2,000 spend, 10 purchases, ₹2,600 Meta revenue (gross) a day → net 2,600 ÷ 1.18 × 0.98
+  const RK = 0.98 / 1.18, dayNet = 2600 * RK;
+  for (let d = 1; d <= 22; d++) daily.push({ date: `2026-12-${String(d).padStart(2, "0")}`, spend: 2000, purchases: 10, revenue: 2600 });
+  const t = computeTargets({ today: "2026-12-23", daily });
+  assert.equal(t.period.label, "Dec 16–31");       // 23 Dec is in the second half
+  assert.equal(t.mtd.spend, 14000);                // only 16–22 Dec counts
+  near(t.mtd.revenue, 7 * dayNet);
+  near(t.revPerPurchase, dayNet / 10);             // net per purchase
+  near(t.targetCPA, dayNet / 10 / 1.21);
+  near(t.revenueNeeded, 72101 - 7 * dayNet);
+  assert.equal(t.daysLeft, 9);                     // 23–31 Dec
+  near(t.spendAllowedRest, 45486);                 // the cap left (59,486 − 14,000) is lower than needed ÷ 1.21
+  assert.equal(t.spendCapLimits, true);
+  assert.equal(t.status, "Behind"); // net ROAS 1.08 < 1.21, and 15,115 < pace 31,544
   assert.deepEqual(t.behind, ["revenue", "ROAS"]);
+  // both halves of December, with what each has done (net)
+  assert.deepEqual(t.fortnights.map((f) => [f.label, f.current]), [["Dec 1–15", false], ["Dec 16–31", true]]);
+  near(t.fortnights[0].done.revenue, 15 * dayNet);
+  near(t.fortnights[1].done.revenue, 7 * dayNet);
+  // the first half is tracked while in it; on its last day yesterday counts, on the 16th the second half starts fresh
+  assert.equal(computeTargets({ today: "2026-12-10", daily }).period.label, "Dec 1–15");
+  const fresh = computeTargets({ today: "2026-12-16", daily });
+  assert.equal(fresh.period.label, "Dec 16–31");
+  assert.equal(fresh.mtd.spend, 0);
+  near(fresh.revPerPurchase, dayNet / 10);         // no sales yet this half → last 14 days
   // no purchase value → fallback ₹259
-  assert.equal(computeTargets({ today: "2026-11-14", daily: [{ date: "2026-11-10", spend: 100, purchases: 1, revenue: null }] }).revPerPurchase, 259);
+  assert.equal(computeTargets({ today: "2026-12-14", daily: [{ date: "2026-12-10", spend: 100, purchases: 1, revenue: null }] }).revPerPurchase, 259);
 });
 
 test("Targets: entered actual revenue replaces Meta's revenue on that day, never adds to it", () => {
   const daily = [
-    { date: "2026-11-10", spend: 1000, purchases: 4, revenue: 1000 },
-    { date: "2026-11-11", spend: 1000, purchases: 4, revenue: 1000 },
+    { date: "2026-12-10", spend: 1000, purchases: 4, revenue: 1000 },
+    { date: "2026-12-11", spend: 1000, purchases: 4, revenue: 1000 },
   ];
-  const actual = { "2026-11-10": 2000 };
-  const before = computeTargets({ today: "2026-11-14", daily, actual });
-  assert.equal(before.mtd.revenue, 3000);          // 2000 actual + 1000 Meta (11 Nov not entered)
+  const actual = { "2026-12-10": 2000 };
+  const before = computeTargets({ today: "2026-12-14", daily, actual });
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} ≈ ${b}`);
+  const RK = 0.98 / 1.18;
+  near(before.mtd.revenue, 2000 + 1000 * RK);      // 2000 actual (already net) + 1000 Meta made net (11 Dec not entered)
   assert.equal(before.mtd.actualDays, 1);
-  // Meta later attributes 600 more to 10 Nov: the total doesn't move, the entered amount still wins
+  // Meta later attributes 600 more to 10 Dec: the total doesn't move, the entered amount still wins
   daily[0].revenue = 1600;
-  const after = computeTargets({ today: "2026-11-14", daily, actual });
-  assert.equal(after.mtd.revenue, 3000);
-  assert.equal(after.plan.roas, 1.5);
-  // revenue per purchase (target CPA) stays Meta-only: 2600 / 8
-  assert.equal(after.revPerPurchase, 325);
+  const after = computeTargets({ today: "2026-12-14", daily, actual });
+  near(after.mtd.revenue, 2000 + 1000 * RK);
+  near(after.plan.roas, (2000 + 1000 * RK) / 2000);
+  // revenue per purchase (target CPA) stays Meta-only: 2600 made net / 8
+  near(after.revPerPurchase, (2600 * RK) / 8);
 });
 
 test("Targets: spend cap limits the allowance", () => {
-  const t = computeTargets({ today: "2026-11-20", daily: [{ date: "2026-11-10", spend: 60000, purchases: 10, revenue: 3000 }] });
-  assert.equal(t.spendAllowedRest, 5000);
+  const t = computeTargets({ today: "2026-12-20", daily: [{ date: "2026-12-17", spend: 55000, purchases: 10, revenue: 3000 }] });
+  assert.equal(t.spendAllowedRest, 4486);          // 59,486 cap for 16–31 Dec − 55,000 spent
   assert.equal(t.spendCapLimits, true);
+});
+
+test("Net revenue: GST out (÷ 1.18), then Razorpay − 2% and App − 15%", () => {
+  assert.ok(Math.abs(netRevenue({ razorpay: 1180, app: 0 }) - 980) < 1e-9);
+  assert.ok(Math.abs(netRevenue({ razorpay: 0, app: 1180 }) - 850) < 1e-9);
+  // the sheet's Dec 1–15: Razorpay 48,426 + Google Play 7,437 → 40,218 + 5,357
+  assert.ok(Math.abs(netRevenue({ razorpay: 48426, app: 7437 }) - (48426 / 1.18 * 0.98 + 7437 / 1.18 * 0.85)) < 1e-6);
+  assert.equal(netRevenue({}), 0);
 });

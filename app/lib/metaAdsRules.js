@@ -3,17 +3,31 @@
 // metaAdsRules.test.mjs (run: node --test app/lib/metaAdsRules.test.mjs).
 // Advice only: nothing here (or anywhere in the dashboard) changes budgets or statuses through the Meta API.
 
-// ── November targets ──
-export const NOV_REVENUE_TARGET = 80000;     // ₹, whole month
-export const ROAS_TARGET = 1.48;             // on spend from PLAN_START onwards
-export const MONTH_START = "2026-11-01";
-export const PLAN_START = "2026-11-09";
-export const MONTH_END = "2026-11-30";
-export const NOV_SPEND_CAP = 65000;          // ₹, hard ceiling for the month
+// ── 15-day targets ──  From the "PLN.DEC TO MAR" tab of the TrueHue P&L sheet (amounts there are pre-GST):
+// Target Sale, Target Spend and ROAS for each fortnight. The card tracks the fortnight today falls in and moves to
+// the next one on its own. Spend is the ceiling for the fortnight; ROAS is the bar for that fortnight.
+export const PERIODS = [
+  { label: "Dec 1–15",  start: "2026-12-01", end: "2026-12-15", revenue: 50606,  spend: 44674,  roas: 1.13 },
+  { label: "Dec 16–31", start: "2026-12-16", end: "2026-12-31", revenue: 72101,  spend: 59486,  roas: 1.21 },
+  { label: "Jan 1–15",  start: "2027-01-01", end: "2027-01-15", revenue: 101393, spend: 78180,  roas: 1.30 },
+  { label: "Jan 16–31", start: "2027-01-16", end: "2027-01-31", revenue: 144460, spend: 104101, roas: 1.39 },
+  { label: "Feb 1–14",  start: "2027-02-01", end: "2027-02-14", revenue: 203148, spend: 136815, roas: 1.48 },
+  { label: "Feb 15–28", start: "2027-02-15", end: "2027-02-28", revenue: 289437, spend: 182176, roas: 1.59 },
+  { label: "Mar 1–15",  start: "2027-03-01", end: "2027-03-15", revenue: 407022, spend: 239426, roas: 1.70 },
+  { label: "Mar 16–31", start: "2027-03-16", end: "2027-03-31", revenue: 579909, spend: 318808, roas: 1.82 },
+];
+// The fortnight `today` falls in (before the first → the first; after the last → the last)
+export const periodFor = (today) => PERIODS.find((p) => today <= p.end) || PERIODS[PERIODS.length - 1];
 export const FALLBACK_REV_PER_PURCH = 259;   // ₹, only if there is no purchase value data
 
-// The plan as made on 9 Nov — shown for reference only
-export const PLAN_REFERENCE = { revenue: 69600, spendMax: 47000, cpaMax: 175, purchases: 270, purchasesPerDay: 12, novSpend: 59800 };
+// The sheet's targets are NET sales, so revenue is made net before it's compared with them:
+// GST is taken out of the GST-inclusive amount (÷ 1.18, as the sheet does: 55,863 → 47,341.5), then Razorpay − 2%
+// (payment fee) and App − 15% (app store) on what's left.
+export const GST_PCT = 18, RAZORPAY_FEE_PCT = 2, APP_FEE_PCT = 15;
+const EX_GST = 1 / (1 + GST_PCT / 100);                                          // 0.847…
+export const RAZORPAY_KEEP = EX_GST * (1 - RAZORPAY_FEE_PCT / 100);              // ≈ 0.8305
+export const APP_KEEP = EX_GST * (1 - APP_FEE_PCT / 100);                        // ≈ 0.7203
+export const netRevenue = ({ razorpay = 0, app = 0 } = {}) => (razorpay || 0) * RAZORPAY_KEEP + (app || 0) * APP_KEEP;
 
 // ── rule thresholds ──  (SCALE_MAX_CPA is the computed target CPA, passed in as ctx.targetCPA)
 export const GRADUATE_MAX_CPA = 195;         // ₹, for moving a test into A+ Winning
@@ -195,7 +209,7 @@ export function applySpendGuard(rows, spendAllowedPerDay, extraBudget = 0) {
   const total = rows.reduce((t, r) => t + projectedBudget(r), extraBudget);
   if (spendAllowedPerDay == null || total <= spendAllowedPerDay) return { rows, total, holding: false };
   const held = rows.map((r) => (r.decision === "SCALE"
-    ? { ...r, decision: "KEEP", held: true, heldFrom: r.newBudget, newBudget: null, instruction: "No change: Holding raises: November spend allowance",
+    ? { ...r, decision: "KEEP", held: true, heldFrom: r.newBudget, newBudget: null, instruction: "No change: Holding raises: 15-day spend allowance",
         reason: `${r.reason}. Today's recommended budgets total ${inr(total)}, more than the ${inr(spendAllowedPerDay)}/day allowed` }
     : r));
   return { rows: held, total: held.reduce((t, r) => t + projectedBudget(r), extraBudget), totalBeforeHold: total, holding: held.some((r) => r.held) };
@@ -206,11 +220,13 @@ export const ACTION_ORDER = ["PAUSE", "CUT", "GRADUATE", "SCALE"];
 export const needsAction = (r) => ACTION_ORDER.includes(r.decision);
 export const sortActions = (rows) => rows.filter(needsAction).sort((a, b) => ACTION_ORDER.indexOf(a.decision) - ACTION_ORDER.indexOf(b.decision));
 
-// ── November targets ──
+// ── 15-day targets ──
+// Tracks the fortnight `today` falls in (see PERIODS). `mtd` / `plan` are that fortnight so far (to yesterday).
 // daily: account totals per day [{ date, spend, purchases, revenue }] (Meta); today: "YYYY-MM-DD" (India time)
-// actual: { date: Razorpay + App total } entered by hand. On those days the actual total REPLACES Meta's revenue
-// (never added to it), so purchases Meta attributes late don't change the number.
-// Revenue per purchase (→ target CPA) stays Meta-only: Meta's value ÷ Meta's purchases.
+// actual: { date: NET Razorpay + App revenue (netRevenue) } entered by hand. On those days it REPLACES Meta's
+// revenue (never added to it), so purchases Meta attributes late don't change the number.
+// Meta's revenue is gross website sales, so it's made net as Razorpay (× RAZORPAY_KEEP) everywhere it's used.
+// Revenue per purchase (→ target CPA) stays Meta-only: Meta's value (net) ÷ Meta's purchases.
 export function computeTargets({ today, daily, actual = {} }) {
   const yesterday = addDays(today, -1);
   const sum = (from, to) => {
@@ -220,34 +236,47 @@ export function computeTargets({ today, daily, actual = {} }) {
       t.spend += d.spend || 0; t.purchases += d.purchases || 0;
       if (d.revenue != null) { t.metaRevenue += d.revenue; t.revenueReported = true; }
       const act = actual[d.date];
-      if (act != null) { t.revenue += act; t.actualDays++; } else if (d.revenue != null) t.revenue += d.revenue;
+      if (act != null) { t.revenue += act; t.actualDays++; } else if (d.revenue != null) t.revenue += d.revenue * RAZORPAY_KEEP;
     }
     return { ...t, roas: t.spend > 0 ? t.revenue / t.spend : null, cpa: cpaOf(t) };
   };
-  const to = yesterday < MONTH_END ? yesterday : MONTH_END;
-  const mtd = sum(MONTH_START, to);
-  const plan = sum(PLAN_START, to);
+  const period = periodFor(today);
+  const roasTarget = period.roas;
+  const to = yesterday < period.end ? yesterday : period.end;
+  const mtd = sum(period.start, to);
+  const plan = mtd;
 
-  const hasValue = mtd.revenueReported && mtd.purchases > 0 && mtd.metaRevenue > 0;
-  const revPerPurchase = hasValue ? mtd.metaRevenue / mtd.purchases : FALLBACK_REV_PER_PURCH;
-  const targetCPA = revPerPurchase / ROAS_TARGET;
+  // revenue per purchase: this fortnight; early in a fortnight with no purchase value yet, the last 14 days
+  const recent = sum(addDays(yesterday, -13), yesterday);
+  const valueOf = (x) => (x.revenueReported && x.purchases > 0 && x.metaRevenue > 0 ? (x.metaRevenue * RAZORPAY_KEEP) / x.purchases : null);
+  const rpp = valueOf(mtd) ?? valueOf(recent);
+  const hasValue = rpp != null;
+  const revPerPurchase = hasValue ? rpp : FALLBACK_REV_PER_PURCH;
+  const targetCPA = revPerPurchase / roasTarget;
 
-  const monthDays = daysFrom(MONTH_START, MONTH_END) + 1;
-  const daysLeft = today > MONTH_END ? 0 : daysFrom(today < MONTH_START ? MONTH_START : today, MONTH_END) + 1; // including today
-  const daysDone = Math.min(monthDays, Math.max(0, daysFrom(MONTH_START, today)));          // 1 Nov … yesterday
-  const revenueNeeded = Math.max(0, NOV_REVENUE_TARGET - mtd.revenue);
-  const spendRoom = Math.max(0, NOV_SPEND_CAP - mtd.spend);
-  const spendAllowedRest = Math.min(revenueNeeded / ROAS_TARGET, spendRoom);
+  const monthDays = daysFrom(period.start, period.end) + 1;                                     // days in the fortnight
+  const daysLeft = today > period.end ? 0 : daysFrom(today < period.start ? period.start : today, period.end) + 1; // including today
+  const daysDone = Math.min(monthDays, Math.max(0, daysFrom(period.start, today)));          // start … yesterday
+  const revenueNeeded = Math.max(0, period.revenue - mtd.revenue);
+  const spendRoom = Math.max(0, period.spend - mtd.spend);
+  const spendAllowedRest = Math.min(revenueNeeded / roasTarget, spendRoom);
   const per = (v) => (daysLeft > 0 ? v / daysLeft : null);
 
-  const pace = (NOV_REVENUE_TARGET * daysDone) / monthDays;
+  const pace = (period.revenue * daysDone) / monthDays;
   const revenueBehind = mtd.revenue < pace;
-  const roasBehind = plan.roas == null || plan.roas < ROAS_TARGET;
+  const roasBehind = plan.roas == null || plan.roas < roasTarget;
   const behind = [revenueBehind && "revenue", roasBehind && "ROAS"].filter(Boolean);
 
+  // every fortnight of the same month, done so far vs its goal (for the card)
+  const month = period.start.slice(0, 7);
+  const fortnights = PERIODS.filter((p) => p.start.slice(0, 7) === month).map((p) => {
+    const done = p.start <= yesterday ? sum(p.start, yesterday < p.end ? yesterday : p.end) : null;
+    return { ...p, current: p === period, done };
+  });
+
   return {
-    today, yesterday, mtd, plan, revPerPurchase, revPerPurchaseFallback: !hasValue, targetCPA,
-    revenueNeeded, spendRoom, spendAllowedRest, spendCapLimits: spendRoom < revenueNeeded / ROAS_TARGET,
+    today, yesterday, period, roasTarget, fortnights, mtd, plan, revPerPurchase, revPerPurchaseFallback: !hasValue, targetCPA,
+    revenueNeeded, spendRoom, spendAllowedRest, spendCapLimits: spendRoom < revenueNeeded / roasTarget,
     daysLeft, daysDone, monthDays, pace,
     perDay: { revenue: per(revenueNeeded), purchases: per(revenueNeeded / revPerPurchase), spend: per(spendAllowedRest) },
     status: behind.length ? "Behind" : "On track", behind,

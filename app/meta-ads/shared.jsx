@@ -248,6 +248,51 @@ export function PageShell({ title, children, right }) {
         .ma-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
         .ma-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
         .ma-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+        /* stacked file folders (Meta Ads page): vertical tabs on the left, the open folder on the right — no overlap */
+        .ma-fstack { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 4px; }
+        .ma-ftabs { display: flex; flex-direction: column; gap: 8px; }
+        .ma-ftab { display: flex; align-items: center; gap: 14px; width: 100%; padding: 13px 16px; border-radius: 20px; cursor: pointer; text-align: left;
+          border: 1.5px solid rgba(255,255,255,0.85);
+          background: linear-gradient(135deg, rgba(255,255,255,0.72) 0%, rgba(253,232,228,0.6) 100%);
+          backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+          box-shadow: 0 3px 12px rgba(171,31,16,0.06), inset 0 1px 0 rgba(255,255,255,0.95);
+          color: #8a5a55; transition: background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease; }
+        .ma-ftab-icon { font-size: 22px; line-height: 1; flex: 0 0 auto; }
+        .ma-ftab-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+        .ma-ftab-title { font-size: 16px; font-weight: 700; line-height: 1.25; }
+        .ma-ftab-hint { font-size: 12.5px; font-weight: 500; color: #9b8b88; line-height: 1.3; }
+        .ma-ftab:hover { background: linear-gradient(135deg, rgba(255,255,255,0.92) 0%, rgba(253,232,228,0.78) 100%); color: #7b241c; }
+        .ma-ftab.on { color: #ab1f10; border-color: rgba(171,31,16,0.28);
+          background: linear-gradient(135deg, #ffffff 0%, rgba(253,232,228,0.95) 100%);
+          box-shadow: 0 8px 22px rgba(171,31,16,0.14), inset 0 1px 0 #fff; }
+        .ma-ftab.on .ma-ftab-title { font-weight: 800; }
+        .ma-ftab.on .ma-ftab-hint { color: #a5645c; }
+        /* the open folder sits over the tabs' right ends; the chosen tab sits on top of it */
+        .ma-fsheets { position: relative; padding: 0 14px 14px 0; }
+        .ma-fsheet { position: absolute; border-radius: 28px; border: 1.5px solid rgba(255,255,255,0.7);
+          backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+        .ma-fsheet.back1 { inset: 7px 7px 7px 7px; background: linear-gradient(160deg, rgba(255,255,255,0.55), rgba(253,232,228,0.55)); box-shadow: 0 6px 20px rgba(171,31,16,0.06); }
+        .ma-fsheet.back2 { inset: 14px 0 0 14px; background: linear-gradient(160deg, rgba(255,255,255,0.4), rgba(249,208,204,0.5)); box-shadow: 0 8px 24px rgba(171,31,16,0.06); }
+        .ma-fbody { position: relative; z-index: 20; min-height: 640px; border-radius: 28px; padding: 30px 30px 26px;
+          border: 1.5px solid rgba(255,255,255,0.9);
+          background: linear-gradient(160deg, rgba(253,232,228,0.96) 0%, rgba(255,255,255,0.74) 220px, rgba(255,255,255,0.62) 100%);
+          backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+          box-shadow: 0 18px 50px rgba(171,31,16,0.13), inset 0 1px 0 rgba(255,255,255,0.95); }
+        .ma-fhead { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 20px; margin-bottom: 4px; border-bottom: 1.5px solid rgba(171,31,16,0.08); }
+        .ma-ftitle { font-size: 30px; font-weight: 800; color: #7b241c; letter-spacing: -0.01em; line-height: 1.15; }
+        .ma-fabout { font-size: 16.5px; color: #6b5250; line-height: 1.55; max-width: 860px; }
+        /* narrow screens: tabs become a scrolling row above the folder */
+        @media (max-width: 900px) {
+          .ma-fstack { grid-template-columns: minmax(0, 1fr); gap: 0; }
+          .ma-ftabs { flex-direction: row; overflow-x: auto; scrollbar-width: none; padding: 0 4px 0 0; gap: 6px; margin-bottom: 10px; }
+          .ma-ftabs::-webkit-scrollbar { display: none; }
+          .ma-ftab, .ma-ftab.on { width: auto; flex: 0 0 auto; padding: 10px 14px; border-radius: 16px; }
+          .ma-ftab-title { font-size: 14px; white-space: nowrap; }
+          .ma-ftab-hint { display: none; }
+          .ma-fbody { padding: 20px 16px 18px; border-radius: 24px; min-height: 0; }
+          .ma-ftitle { font-size: 23px; }
+          .ma-fabout { font-size: 15px; }
+        }
         @media (max-width: 1000px) { .ma-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ma-grid-3 { grid-template-columns: 1fr; } }
         @media (max-width: 900px) { .ma-grid-2 { grid-template-columns: 1fr; } }
         table.ma { border-collapse: separate; border-spacing: 0; font-size: 13px; width: 100%; }
